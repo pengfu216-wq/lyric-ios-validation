@@ -1,4 +1,4 @@
-name: Publish validated IPA
+name: Publish validated Android APK
 on:
   push:
     branches: [publish-ipa-release]
@@ -10,12 +10,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 268cb3966449005ec3c3d6ccd498f75f1583009d
-      - name: Publish and verify IPA
+          ref: 6d1039a05c4b2cc34e26c98126844ea2ed96bf74
+      - name: Attach APK to the existing 1.1.0 release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c <<< 'f6aa673fb2b2a4c0736b6fd79c920e814dc7f6ae51330fd8f774f4896cd58b19  Lyric.ipa'
-          gh release create v1.1.0 Lyric.ipa --target "$(git rev-parse HEAD)" --title '网易云歌词 1.1.0' --notes '新增歌曲封面和音频下载。iPhone 模拟器五项验收全部通过，已读回 LRC 并解码导出的 MP3。真机安装需要签名。'
-          gh release download v1.1.0 --pattern Lyric.ipa --dir "$RUNNER_TEMP/verified"
+          sha256sum -c <<< 'e6ea8838858b9e882f4104aca6e96e6cf6e368761037f78d27347aaf1b526996  Lyric.apk'
+          gh release upload v1.1.0 Lyric.apk
+          gh release download v1.1.0 --pattern 'Lyric.*' --dir "$RUNNER_TEMP/verified"
+          cmp Lyric.apk "$RUNNER_TEMP/verified/Lyric.apk"
           cmp Lyric.ipa "$RUNNER_TEMP/verified/Lyric.ipa"
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          Android 与 iPhone 安装包均提供网易云音乐扫码登录、歌曲搜索、专辑封面、LRC 歌词及音频下载。
+
+          - Android 10 及以上可使用已签名的 Lyric.apk。下载的文件位于“下载/网易云歌词”。
+          - iPhone 使用 Lyric.ipa，真机安装需要签名。
+
+          Android 15 与 iPhone 模拟器各通过五项验收。两份安装包收录在提交 6d1039a05c4b2cc34e26c98126844ea2ed96bf74。
+          NOTES
+          gh release edit v1.1.0 --notes-file "$RUNNER_TEMP/notes.md"
