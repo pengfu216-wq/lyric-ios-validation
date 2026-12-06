@@ -4,6 +4,7 @@ import shlex
 import subprocess
 import time
 import xml.etree.ElementTree as ET
+import uiautomator2 as u2
 from pathlib import Path
 
 
@@ -11,9 +12,12 @@ def adb(*args):
     return subprocess.check_output(["adb", *args], timeout=35).decode().strip()
 
 
+device = u2.connect()
+device.jsonrpc.setConfigurator({"waitForIdleTimeout": 0, "waitForSelectorTimeout": 0})
+
+
 def snapshot():
-    adb("shell", "uiautomator dump /sdcard/window.xml >/dev/null")
-    return ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
+    return ET.fromstring(device.dump_hierarchy())
 
 
 def wait_node(attr, value, timeout=65):

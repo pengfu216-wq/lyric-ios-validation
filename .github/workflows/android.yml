@@ -52,6 +52,7 @@ jobs:
       - name: Install signed APK and test on Android 15
         run: |
           adb install Lyric.apk
+          python -m pip install uiautomator2==3.4.1
           python android/acceptance.py
           sha256sum Lyric.apk Lyric.ipa
       - uses: actions/upload-artifact@v4
