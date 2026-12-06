@@ -18,10 +18,21 @@ jobs:
         run: |
           sudo chmod a+rw /dev/kvm
           command -v ffmpeg || (sudo apt-get update -qq && sudo apt-get install -y ffmpeg)
+          sudo apt-get install -y libpulse0 libxkbcommon-x11-0 libxcb-cursor0
           sdkmanager "platform-tools" "emulator" "system-images;android-35;google_apis;x86_64"
+      - name: Boot Android 15
+        timeout-minutes: 8
+        run: |
           echo no | avdmanager create avd -n lyric -k "system-images;android-35;google_apis;x86_64" -d pixel_6
-          "$ANDROID_HOME/emulator/emulator" -avd lyric -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
-          adb wait-for-device
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd lyric -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -memory 2048 -cores 2 -feature -Vulkan > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          for i in $(seq 1 60); do
+            kill -0 "$pid" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+            [[ "$(adb get-state 2>/dev/null || true)" == device ]] && break
+            sleep 2
+          done
+          timeout 15 adb wait-for-device
           timeout 420 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
           adb shell input keyevent 82
       - name: Install signed APK and test on Android 15
