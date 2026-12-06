@@ -67,7 +67,7 @@ jobs:
       - name: Collect iPhone screenshots
         run: |
           mkdir -p screenshots
-          for name in ios-search ios-detail ios-playing; do
+          for name in ios-search ios-detail ios-playing ios-returned; do
             file=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers" -type f -name "$name.png" -print -quit)
             cp "$file" "screenshots/$name.png"
           done

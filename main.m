@@ -55,35 +55,54 @@ static NSString *playClock(double seconds) {
 @property(nonatomic,copy) NSNumber *songID;
 @property(nonatomic,copy) NSString *issue;
 @property(nonatomic) BOOL wantsPlay;
+@property(nonatomic) BOOL sessionActive;
 @property(nonatomic) NSUInteger request;
 @property(nonatomic,copy) void (^changed)(void);
 @end
 @implementation Playback
 - (void)notify { if (self.changed) self.changed(); }
+- (void)deactivateAudio {
+    if (self.sessionActive) {
+        [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
+        self.sessionActive = NO;
+    }
+}
+- (void)play {
+    if (!self.player) return;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSError *error = nil;
+    if (![session setCategory:AVAudioSessionCategoryPlayback error:&error] || ![session setActive:YES error:&error]) {
+        self.issue = error.localizedDescription; self.wantsPlay = NO; return;
+    }
+    self.sessionActive = YES;
+    [self.player play];
+}
 - (void)halt {
-    self.request++; [self.player pause]; self.player = nil;
+    self.request++; [self.player pause]; self.player = nil; [self deactivateAudio];
     self.songID = nil; self.issue = nil; self.wantsPlay = NO; [self notify];
 }
 - (instancetype)init {
     if ((self = [super init])) {
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
-        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
     }
     return self;
 }
-- (void)background:(NSNotification *)note {
+- (void)interrupted:(NSNotification *)note {
+    if ([note.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] != AVAudioSessionInterruptionTypeBegan) return;
+    self.sessionActive = NO;
     self.wantsPlay = NO; [self.player pause]; [self notify];
 }
 - (void)ended:(NSNotification *)n {
     if (self.player && n.object == self.player.currentItem) {
-        self.wantsPlay = NO; [self.player seekToTime:kCMTimeZero]; [self notify];
+        self.wantsPlay = NO; [self.player seekToTime:kCMTimeZero]; [self deactivateAudio]; [self notify];
     }
 }
 - (void)toggle:(NSDictionary *)song {
     NSNumber *key = song[@"id"];
     if ([self.songID isEqual:key] && !self.issue && self.player.status != AVPlayerStatusFailed && self.player.currentItem.status != AVPlayerItemStatusFailed) {
         self.wantsPlay = !self.wantsPlay;
-        if (self.wantsPlay) [self.player play]; else [self.player pause];
+        if (self.wantsPlay) [self play]; else { [self.player pause]; [self deactivateAudio]; }
         [self notify]; return;
     }
     [self halt]; self.songID = key; self.wantsPlay = YES; NSUInteger token = self.request;
@@ -96,7 +115,7 @@ static NSString *playClock(double seconds) {
         if (!url) { self.wantsPlay = NO; self.issue = error ?: @"当前帐号暂无这首歌的试听音源"; }
         else {
             self.player = [AVPlayer playerWithURL:url];
-            if (self.wantsPlay) [self.player play];
+            if (self.wantsPlay) [self play];
         }
         [self notify];
     });
