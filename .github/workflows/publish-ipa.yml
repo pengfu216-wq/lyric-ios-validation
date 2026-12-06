@@ -10,12 +10,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: bf18b3bf47d2a5ba28eba5c9871c0fbcab75fee2
+          ref: 268cb3966449005ec3c3d6ccd498f75f1583009d
       - name: Publish and verify IPA
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c <<< '11830abba6e924ad37beab6f359e335b77706eec5c2c8607b6d9f3dbd9a9c9f2  Lyric.ipa'
-          gh release create v1.0.0 Lyric.ipa --target "$(git rev-parse HEAD)" --title '网易云歌词 1.0' --notes 'iPhone 模拟器已验证启动、歌词下载和 LRC 文件导出。真机安装需要签名。'
-          gh release download v1.0.0 --pattern Lyric.ipa --dir "$RUNNER_TEMP/verified"
+          sha256sum -c <<< 'f6aa673fb2b2a4c0736b6fd79c920e814dc7f6ae51330fd8f774f4896cd58b19  Lyric.ipa'
+          gh release create v1.1.0 Lyric.ipa --target "$(git rev-parse HEAD)" --title '网易云歌词 1.1.0' --notes '新增歌曲封面和音频下载。iPhone 模拟器五项验收全部通过，已读回 LRC 并解码导出的 MP3。真机安装需要签名。'
+          gh release download v1.1.0 --pattern Lyric.ipa --dir "$RUNNER_TEMP/verified"
           cmp Lyric.ipa "$RUNNER_TEMP/verified/Lyric.ipa"
