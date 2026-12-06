@@ -18,23 +18,42 @@ jobs:
           xcrun simctl bootstatus "$device" -b
       - name: Open app and export from search results
         run: xcodebuild test -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -parallel-testing-enabled NO -testLanguage en -testRegion US -resultBundlePath Acceptance.xcresult
-      - name: Read exported LRC outside the app sandbox
+      - name: Verify exported LRC and decode the saved MP3
         run: |
           app_data=$(xcrun simctl get_app_container "$DEVICE" app.lyricdesk.mobile data)
           python3 - "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers" "$app_data" <<'PY'
-          import pathlib,re,sys,time
+          import pathlib,re,sys,time,subprocess,tempfile,wave
           root, app = map(pathlib.Path, sys.argv[1:])
           for attempt in range(20):
-              for file in root.rglob("*.lrc"):
+              for file in root.rglob("Hello.lrc"):
                   if app.resolve() in file.resolve().parents or not file.is_file():
                       continue
                   text = file.read_text(encoding="utf-8")
                   rows = re.findall(r"^\[\d+:\d{2}(?:[.:]\d+)?\].*\S", text, re.M)
                   if rows:
                       print(f"Export verified: {file.name}, {len(rows)} timed lines")
+                      break
+              else:
+                  time.sleep(1)
+                  continue
+              break
+          else:
+              sys.exit("Could not verify exported LRC")
+          for attempt in range(20):
+              for audio in root.rglob("Hello (BPM) 2024.mp3"):
+                  if app.resolve() in audio.resolve().parents or not audio.is_file():
+                      continue
+                  with tempfile.TemporaryDirectory() as tmp:
+                      wav = pathlib.Path(tmp) / "decoded.wav"
+                      subprocess.run(["afconvert","-f","WAVE","-d","LEI16",str(audio),str(wav)],check=True)
+                      with wave.open(str(wav)) as f:
+                          seconds = f.getnframes() / f.getframerate()
+                          assert seconds > 30 and f.getnchannels() > 0
+                          print(f"Audio verified: {audio.name}, {audio.stat().st_size} bytes, {seconds:.2f} decoded seconds")
+                      print("Acceptance score: 5/5 (launch, search/download, timed LRC, cover, decoded audio)")
                       sys.exit(0)
               time.sleep(1)
-          sys.exit("Could not verify exported LRC")
+          sys.exit("Could not verify exported audio")
           PY
       - name: Build device IPA
         run: bash build.sh

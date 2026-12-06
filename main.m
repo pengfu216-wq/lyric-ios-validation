@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <CoreImage/CoreImage.h>
 
 static NSString *const site = @"https://music.163.com";
@@ -27,6 +28,81 @@ static BOOL loggedIn(void) {
         if ([c.name isEqual:@"MUSIC_U"] && c.value.length) return YES;
     return NO;
 }
+static NSURL *mediaURL(id raw) {
+    if (![raw isKindOfClass:NSString.class]) return nil;
+    NSURLComponents *parts = [NSURLComponents componentsWithString:raw];
+    if (!parts.host.length || ![@[@"http",@"https"] containsObject:parts.scheme.lowercaseString]) return nil;
+    parts.scheme = @"https";
+    return parts.URL;
+}
+
+static NSURL *exportPath(NSDictionary *song, NSString *extension, NSError **error) {
+    NSString *raw = song[@"name"];
+    NSString *name = [raw stringByReplacingOccurrencesOfString:@"[/\\\\:\\p{Cntrl}]" withString:@"_" options:NSRegularExpressionSearch range:NSMakeRange(0,raw.length)];
+    if (name.length > 48) name = [name substringWithRange:[name rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,48)]];
+    NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
+    if (![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:error]) return nil;
+    return [dir URLByAppendingPathComponent:[name stringByAppendingPathExtension:extension]];
+}
+
+@interface SongCell : UITableViewCell
+@property(nonatomic,strong) UIImageView *cover;
+@property(nonatomic,strong) UILabel *titleLabel;
+@property(nonatomic,strong) UILabel *artist;
+@property(nonatomic,strong) UIButton *lyrics;
+@property(nonatomic,strong) UIButton *audio;
+@property(nonatomic,strong) NSURL *representedURL;
+@property(nonatomic,strong) NSURLSessionDataTask *imageTask;
+@end
+@implementation SongCell
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuse {
+    if (!(self = [super initWithStyle:style reuseIdentifier:reuse])) return nil;
+    _cover = [UIImageView new]; _cover.contentMode = UIViewContentModeScaleAspectFill;
+    _cover.clipsToBounds = YES; _cover.layer.cornerRadius = 8;
+    _cover.backgroundColor = UIColor.secondarySystemFillColor;
+    _cover.isAccessibilityElement = YES; _cover.accessibilityTraits = UIAccessibilityTraitImage;
+    _titleLabel = [UILabel new]; _titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    _artist = [UILabel new]; _artist.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    _artist.textColor = UIColor.secondaryLabelColor;
+    _lyrics = [UIButton buttonWithType:UIButtonTypeSystem]; [_lyrics setTitle:@"下载 LRC" forState:UIControlStateNormal];
+    _audio = [UIButton buttonWithType:UIButtonTypeSystem]; [_audio setTitle:@"下载音频" forState:UIControlStateNormal];
+    _audio.accessibilityIdentifier = @"audioDownload"; _lyrics.accessibilityIdentifier = @"lyricsDownload";
+    UIStackView *actions = [[UIStackView alloc] initWithArrangedSubviews:@[_lyrics,_audio]];
+    actions.spacing = 20;
+    UIStackView *info = [[UIStackView alloc] initWithArrangedSubviews:@[_titleLabel,_artist,actions]];
+    info.axis = UILayoutConstraintAxisVertical; info.alignment = UIStackViewAlignmentLeading;
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[_cover,info]];
+    row.spacing = 12; row.alignment = UIStackViewAlignmentCenter; row.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.contentView addSubview:row];
+    UILayoutGuide *g = self.contentView.layoutMarginsGuide;
+    [NSLayoutConstraint activateConstraints:@[[row.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[row.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],[row.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],[_cover.widthAnchor constraintEqualToConstant:60],[_cover.heightAnchor constraintEqualToConstant:60],[actions.heightAnchor constraintEqualToConstant:44]]];
+    self.selectionStyle = UITableViewCellSelectionStyleNone;
+    return self;
+}
+- (void)showCover:(UIImage *)image {
+    self.cover.image = image ?: [UIImage systemImageNamed:@"music.note"];
+    self.cover.accessibilityIdentifier = image ? @"loadedCover" : @"placeholderCover";
+    self.cover.accessibilityLabel = [NSString stringWithFormat:@"%@，%@",self.titleLabel.text,image ? @"专辑封面" : @"暂无封面"];
+}
+- (void)loadCover:(NSURL *)url cache:(NSCache *)cache {
+    [self.imageTask cancel]; self.representedURL = url;
+    UIImage *cached = url ? [cache objectForKey:url] : nil;
+    [self showCover:cached];
+    if (!url || cached) return;
+    __weak SongCell *weakCell = self;
+    self.imageTask = [NSURLSession.sharedSession dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        UIImage *image = !error && data.length ? [UIImage imageWithData:data] : nil;
+        if (!image) return;
+        [cache setObject:image forKey:url];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            SongCell *cell = weakCell;
+            if ([cell.representedURL isEqual:url]) [cell showCover:image];
+        });
+    }];
+    [self.imageTask resume];
+}
+@end
+
 @interface Search : UITableViewController <UISearchBarDelegate, UIDocumentPickerDelegate>
 @end
 @implementation Search {
@@ -36,16 +112,18 @@ static BOOL loggedIn(void) {
     NSUInteger _generation;
     BOOL _saving;
     NSURL *_temp;
+    NSCache *_covers;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"歌词搜索";
+    self.title = @"歌曲搜索";
+    _covers = [NSCache new]; _covers.countLimit = 100;
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
     _bar = [[UISearchBar alloc] initWithFrame:CGRectMake(0,0,320,56)];
     _bar.placeholder = @"输入歌名或歌手"; _bar.delegate = self;
     _bar.searchBarStyle = UISearchBarStyleMinimal;
     self.tableView.tableHeaderView = _bar;
-    self.tableView.rowHeight = 72;
+    self.tableView.rowHeight = 102;
     self.tableView.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
 }
 - (void)searchBarSearchButtonClicked:(UISearchBar *)bar {
@@ -67,19 +145,24 @@ static BOOL loggedIn(void) {
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {return _status;}
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s {return _songs.count;}
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)index {
-    UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"song"];
-    if (!cell) cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"song"];
+    SongCell *cell = [tv dequeueReusableCellWithIdentifier:@"song"];
+    if (!cell) {
+        cell = [[SongCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"song"];
+        [cell.lyrics addTarget:self action:@selector(download:) forControlEvents:UIControlEventTouchUpInside];
+        [cell.audio addTarget:self action:@selector(downloadAudio:) forControlEvents:UIControlEventTouchUpInside];
+    }
     NSDictionary *song = _songs[index.row];
-    cell.textLabel.text = song[@"name"];
-    cell.detailTextLabel.text = [[(song[@"ar"] ?: song[@"artists"]) valueForKey:@"name"] componentsJoinedByString:@" / "];
-    cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
-    UIButton *b = button(@"下载 LRC", self, @selector(download:));
-    b.tag = index.row; b.frame = CGRectMake(0,0,80,44); b.accessibilityLabel = [@"下载歌词，" stringByAppendingString:cell.textLabel.text ?: @""];
-    cell.accessoryView = b; cell.selectionStyle = UITableViewCellSelectionStyleNone;
+    cell.titleLabel.text = song[@"name"];
+    cell.artist.text = [[(song[@"ar"] ?: song[@"artists"]) valueForKey:@"name"] componentsJoinedByString:@" / "];
+    cell.lyrics.tag = cell.audio.tag = index.row;
+    NSURL *art = mediaURL(song[@"al"][@"picUrl"]);
+    NSURLComponents *thumb = art ? [NSURLComponents componentsWithURL:art resolvingAgainstBaseURL:NO] : nil;
+    if (thumb && !thumb.query.length) thumb.query = @"param=180y180";
+    [cell loadCover:thumb.URL cache:_covers];
     return cell;
 }
 - (void)message:(NSString *)message {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"歌词下载" message:message preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"下载提示" message:message preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
     [self presentViewController:alert animated:YES completion:nil];
 }
@@ -96,16 +179,72 @@ static BOOL loggedIn(void) {
         if (![lrc isKindOfClass:NSString.class] || [lrc rangeOfString:@"\\[[0-9]+:[0-9]{2}" options:NSRegularExpressionSearch].location == NSNotFound) {
             [self message:@"这首歌暂无带时间轴的歌词"]; return;
         }
-        NSString *name = [song[@"name"] stringByReplacingOccurrencesOfString:@"[/\\\\:\\p{Cntrl}]" withString:@"_" options:NSRegularExpressionSearch range:NSMakeRange(0,[song[@"name"] length])];
-        if (name.length > 48) name = [name substringWithRange:[name rangeOfComposedCharacterSequencesForRange:NSMakeRange(0,48)]];
-        NSURL *dir = [[NSURL fileURLWithPath:NSTemporaryDirectory()] URLByAppendingPathComponent:NSUUID.UUID.UUIDString];
-        NSURL *file = [dir URLByAppendingPathComponent:[name stringByAppendingString:@".lrc"]];
         NSError *err = nil;
-        if (![NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:&err] ||
-            ![lrc writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:&err]) { [self message:err.localizedDescription]; return; }
-        self->_temp = dir;
-        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[file] asCopy:YES];
-        picker.delegate = self; [self presentViewController:picker animated:YES completion:nil];
+        NSURL *file = exportPath(song, @"lrc", &err);
+        if (!file || ![lrc writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:&err]) {
+            if (file) [NSFileManager.defaultManager removeItemAtURL:file.URLByDeletingLastPathComponent error:nil];
+            [self message:err.localizedDescription]; return;
+        }
+        [self exportFile:file];
+    });
+}
+- (void)exportFile:(NSURL *)file {
+    _temp = file.URLByDeletingLastPathComponent;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForExportingURLs:@[file] asCopy:YES];
+    picker.delegate = self; [self presentViewController:picker animated:YES completion:nil];
+}
+- (void)saveAudio:(NSDictionary *)info song:(NSDictionary *)song {
+    NSURL *url = mediaURL(info[@"url"]);
+    NSString *ext = [info[@"type"] isKindOfClass:NSString.class] ? [info[@"type"] lowercaseString] : nil;
+    if (!url || [info[@"code"] integerValue] != 200 || ![info[@"id"] isEqual:song[@"id"]] ||
+        (info[@"freeTrialInfo"] && info[@"freeTrialInfo"] != NSNull.null) ||
+        ![@[@"mp3",@"m4a",@"aac",@"flac",@"wav"] containsObject:ext ?: @""]) {
+        [self finishAudio:nil error:@"当前帐号暂无这首歌曲的完整音频下载权限"]; return;
+    }
+    self.navigationItem.prompt = @"正在下载音频…";
+    [[NSURLSession.sharedSession downloadTaskWithURL:url completionHandler:^(NSURL *tmp, NSURLResponse *response, NSError *error) {
+        NSString *message = error.localizedDescription;
+        NSURL *file = nil;
+        if (!message && [(NSHTTPURLResponse *)response statusCode] == 200 && tmp) {
+            NSError *fileError = nil;
+            AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:tmp error:&fileError];
+            NSNumber *bytes = nil;
+            [tmp getResourceValue:&bytes forKey:NSURLFileSizeKey error:nil];
+            long long expected = [info[@"size"] longLongValue];
+            if (player.duration > 0 && bytes.longLongValue > 0 && (expected <= 0 || bytes.longLongValue == expected)) {
+                file = exportPath(song, ext, &fileError);
+                if (file && ![NSFileManager.defaultManager moveItemAtURL:tmp toURL:file error:&fileError]) {
+                    [NSFileManager.defaultManager removeItemAtURL:file.URLByDeletingLastPathComponent error:nil]; file = nil;
+                }
+            }
+            message = fileError.localizedDescription;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ [self finishAudio:file error:message ?: @"音频下载不完整，请重试"]; });
+    }] resume];
+}
+- (void)finishAudio:(NSURL *)file error:(NSString *)error {
+    _saving = NO; self.navigationItem.prompt = nil;
+    if (!self.view.window) {
+        if (file) [NSFileManager.defaultManager removeItemAtURL:file.URLByDeletingLastPathComponent error:nil];
+        return;
+    }
+    if (file) [self exportFile:file]; else [self message:error];
+}
+- (void)downloadAudio:(UIButton *)sender {
+    if (_saving || sender.tag >= _songs.count) return;
+    NSDictionary *song = _songs[sender.tag];
+    _saving = YES; self.navigationItem.prompt = @"正在获取下载地址…";
+    // Public tracks with a free download entitlement also expose a standard-quality file.
+    NSDictionary *priv = song[@"privilege"];
+    BOOL freeDownload = [priv[@"fee"] isEqual:@0] && [priv[@"dl"] integerValue] >= 128000 && [priv[@"st"] integerValue] >= 0;
+    NSString *path = freeDownload ? @"/api/song/enhance/player/url" : @"/api/song/enhance/download/url";
+    NSDictionary *args = freeDownload ? @{@"ids":[NSString stringWithFormat:@"[%@]",song[@"id"]],@"br":@128000} : @{@"id":song[@"id"],@"br":@128000};
+    fetch(path,args,^(NSDictionary *json, NSString *error){
+        if (error) { [self finishAudio:nil error:error]; return; }
+        if ([json[@"code"] integerValue] == 301) { [self finishAudio:nil error:@"请使用有下载权限的网易云帐号扫码登录后重试"]; return; }
+        id data = json[@"data"];
+        if ([data isKindOfClass:NSArray.class]) data = [data firstObject];
+        [self saveAudio:[data isKindOfClass:NSDictionary.class] ? data : nil song:song];
     });
 }
 - (void)cleanup {if (_temp) [NSFileManager.defaultManager removeItemAtURL:_temp error:nil]; _temp = nil;}

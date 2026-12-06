@@ -14,6 +14,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CLANG_ENABLE_OBJC_ARC: YES
     dependencies:
+      - sdk: AVFoundation.framework
       - sdk: CoreImage.framework
       - sdk: QuartzCore.framework
   Acceptance:
