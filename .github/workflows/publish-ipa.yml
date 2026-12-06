@@ -1,4 +1,4 @@
-name: Publish validated Android APK
+name: Publish validated mobile release
 on:
   push:
     branches: [publish-ipa-release]
@@ -10,22 +10,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6d1039a05c4b2cc34e26c98126844ea2ed96bf74
-      - name: Attach APK to the existing 1.1.0 release
+          ref: 8db446f5400ca94b5980a3cfd87bb79c2e1ca96a
+      - name: Publish and read back both packages
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c <<< 'e6ea8838858b9e882f4104aca6e96e6cf6e368761037f78d27347aaf1b526996  Lyric.apk'
-          gh release upload v1.1.0 Lyric.apk
-          gh release download v1.1.0 --pattern 'Lyric.*' --dir "$RUNNER_TEMP/verified"
+          sha256sum -c <<< '4bc3c7a117aea5be87284b8d68b0b23c17803110d6a4634c77ddb0a9aacca22d  Lyric.apk'
+          sha256sum -c <<< '02ad00161d113720eb497be98fe6b17bb4ffe8d57f44019191e4ce1fba2b7699  Lyric.ipa'
+          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
+          使用上传的鱼图作为应用图标。搜索后可轻点封面试听，点歌名进入歌词页，可暂停、恢复播放或拖动进度。可试听范围取决于网易云音乐为当前账号提供的音源。
+
+          Android 10 及以上使用已签名的 APK。iPhone 使用 IPA，真机安装需要签名。
+
+          [查看两端模拟器实拍截图](https://github.com/pengfu216-wq/lyric-ios-validation/tree/v1.2.0/screenshots/1.2.0)
+          NOTES
+          gh release create v1.2.0 Lyric.apk Lyric.ipa screenshots/1.2.0/{ios,android}-preview.jpg --target "$(git rev-parse HEAD)" --title '网易云歌词 1.2.0' --notes-file "$RUNNER_TEMP/notes.md"
+          gh release download v1.2.0 --pattern 'Lyric.*' --dir "$RUNNER_TEMP/verified"
           cmp Lyric.apk "$RUNNER_TEMP/verified/Lyric.apk"
           cmp Lyric.ipa "$RUNNER_TEMP/verified/Lyric.ipa"
-          cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
-          Android 与 iPhone 安装包均提供网易云音乐扫码登录、歌曲搜索、专辑封面、LRC 歌词及音频下载。
-
-          - Android 10 及以上可使用已签名的 Lyric.apk。下载的文件位于“下载/网易云歌词”。
-          - iPhone 使用 Lyric.ipa，真机安装需要签名。
-
-          Android 15 与 iPhone 模拟器各通过五项验收。两份安装包收录在提交 6d1039a05c4b2cc34e26c98126844ea2ed96bf74。
-          NOTES
-          gh release edit v1.1.0 --notes-file "$RUNNER_TEMP/notes.md"
