@@ -1,5 +1,4 @@
 """Drive the installed release APK through the Android UI and read back both downloads."""
-import os
 import re
 import shlex
 import subprocess
@@ -40,7 +39,7 @@ def view(query):
     tap(wait_node("text", "进入歌曲搜索"))
     tap(wait_node("class", "android.widget.EditText"))
     adb("shell", "input text " + shlex.quote(query.replace(" ", "%s")))
-    adb("shell", "input keyevent 66")
+    tap(wait_node("text", "搜索"))
     wait_node("text", "搜索结果")
 
 

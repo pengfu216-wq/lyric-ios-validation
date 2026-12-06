@@ -1,5 +1,14 @@
 name: iPhone acceptance
-on: [push, workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '**.m'
+      - 'Info.plist'
+      - 'project.yml'
+      - 'build.sh'
+      - 'UITests/**'
+      - '.github/workflows/acceptance.yml'
 permissions:
   contents: read
 jobs:
