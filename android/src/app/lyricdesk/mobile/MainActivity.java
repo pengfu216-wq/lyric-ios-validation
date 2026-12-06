@@ -1,8 +1,8 @@
 package app.lyricdesk.mobile;
 
 import android.app.Activity;
-import android.media.AudioAttributes;
-import android.media.MediaPlayer;
+import android.content.*;
+import android.os.IBinder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -36,6 +36,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         CookieManager.getInstance().setAcceptCookie(true);
         login();
+        bindService(new Intent(this,PlaybackService.class), connection, BIND_AUTO_CREATE);
     }
     private int dp(int n) {return Math.round(n*getResources().getDisplayMetrics().density);}
     private TextView text(String value,int size) {
@@ -180,7 +181,7 @@ public final class MainActivity extends Activity {
         }
         void updatePreview(){
             if(song==null)return;
-            boolean on=playing && track.equals(song.optString("id"));
+            boolean on=playback!=null && playback.playing(song);
             preview.setText(on?"Ⅱ":"▶");preview.setContentDescription((on?"暂停试听 ":"播放试听 ")+song.optString("name"));
         }
         void showCover(Bitmap bitmap,String name){cover.setImageBitmap(bitmap);cover.setContentDescription(name+"，专辑封面");}
@@ -212,10 +213,16 @@ public final class MainActivity extends Activity {
             ui.post(()->{saving=false;if(active(token))status.setText(msg);});
         });
     }
-    private MediaPlayer player;
-    private int playRequest;
-    private String track="";
-    private boolean ready, playing, dragging;
+    private PlaybackService playback;
+    private boolean dragging;
+    private final ServiceConnection connection = new ServiceConnection() {
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            playback=((PlaybackService.LocalBinder)binder).service();
+            playback.listener=error->{refreshButtons();if(error!=null)status.setText(error);};
+            refreshButtons();
+        }
+        public void onServiceDisconnected(ComponentName name) { playback=null;refreshButtons(); }
+    };
     private JSONObject detailSong;
     private LinearLayout savedPage;
     private TextView savedStatus, clock;
@@ -227,10 +234,6 @@ public final class MainActivity extends Activity {
         }
     };
 
-    private void releasePlayer(){
-        playRequest++; playing=false; ready=false; track="";
-        if(player!=null){player.release();player=null;}
-    }
     private void refreshButtons(){
         if(results!=null)for(int i=0;i<results.getChildCount();i++){
             View v=results.getChildAt(i); if(v instanceof Row)((Row)v).updatePreview();
@@ -238,56 +241,20 @@ public final class MainActivity extends Activity {
         if(detailSong!=null)updateTransport();
     }
     private void toggle(JSONObject song){
-        String id=song.optString("id");
-        if(track.equals(id)){
-            playing=!playing;
-            if(ready){if(playing)player.start();else player.pause();}
-            refreshButtons();return;
-        }
-        releasePlayer(); int token=playRequest; track=id; playing=true;refreshButtons();
-        requests.execute(()->{
-            try{
-                JSONArray items=Net.api("/api/song/enhance/player/url","ids","["+id+"]","br","128000").optJSONArray("data");
-                JSONObject item=items==null?null:items.optJSONObject(0);
-                if(item==null || !id.equals(item.optString("id")) || item.isNull("url"))throw new IOException("当前帐号暂无这首歌的试听音源");
-                String url=Net.media(item.getString("url")).toString();
-                ui.post(()->{
-                    if(token!=playRequest || isDestroyed())return;
-                    try{
-                        player=new MediaPlayer();
-                        player.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
-                        player.setOnErrorListener((mp,what,extra)->{playFailed(token,"音频播放失败，请重试");return true;});
-                        player.setOnPreparedListener(mp->{
-                            if(token!=playRequest)return;
-                            ready=true;if(playing)mp.start();refreshButtons();
-                        });
-                        player.setOnCompletionListener(mp->{
-                            if(token!=playRequest)return;
-                            playing=false;mp.seekTo(0);refreshButtons();
-                        });
-                        player.setDataSource(url);player.prepareAsync();
-                    }catch(Exception e){playFailed(token,reason(e));}
-                });
-            }catch(Exception e){ui.post(()->playFailed(token,reason(e)));}
-        });
-    }
-    private void playFailed(int token,String message){
-        if(token!=playRequest)return;
-        releasePlayer();refreshButtons();status.setText(message);
+        if(playback!=null)playback.toggle(song);
     }
     private String timeLabel(int millis){
         int seconds=Math.max(0,millis/1000);
         return String.format(java.util.Locale.ROOT,"%d:%02d",seconds/60,seconds%60);
     }
     private void updateTransport(){
-        boolean same=track.equals(detailSong.optString("id"));
-        boolean live=same && ready;
-        int total=live?player.getDuration():detailSong.optInt("dt");
-        int pos=live?player.getCurrentPosition():0;
+        boolean live=playback!=null && playback.ready(detailSong);
+        int total=live?playback.duration():detailSong.optInt("dt");
+        int pos=live?playback.position():0;
         seek.setEnabled(live && total>0);seek.setMax(Math.max(total,1));
         if(!dragging)seek.setProgress(pos);
         clock.setText(timeLabel(dragging?seek.getProgress():pos)+" / "+timeLabel(total));
-        control.setText(same && playing?"暂停":"开始播放");
+        control.setText(playback!=null && playback.playing(detailSong)?"暂停":"开始播放");
     }
     private void showDetail(Row row){
         JSONObject song=row.song;
@@ -310,7 +277,7 @@ public final class MainActivity extends Activity {
         seek=new SeekBar(this);seek.setContentDescription("歌曲进度");page.addView(seek,-1,dp(48));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onStartTrackingTouch(SeekBar b){dragging=true;}
-            public void onStopTrackingTouch(SeekBar b){dragging=false;if(ready && track.equals(song.optString("id")))player.seekTo(b.getProgress());}
+            public void onStopTrackingTouch(SeekBar b){dragging=false;if(playback!=null && playback.ready(song))playback.seek(b.getProgress());}
             public void onProgressChanged(SeekBar b,int value,boolean user){if(user)clock.setText(timeLabel(value)+" / "+timeLabel(b.getMax()));}
         });
         control=button("开始播放",()->toggle(song));page.addView(control);tick.run();
@@ -329,9 +296,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onStop(){
         super.onStop();
-        if(playing){playing=false;if(ready)player.pause();refreshButtons();}
+        ui.removeCallbacks(tick);
     }
 
-    @Override public void onBackPressed(){if(detailSong!=null)leaveDetail();else if(searching){releasePlayer();login();}else super.onBackPressed();}
-    @Override protected void onDestroy(){releasePlayer();generation++; ui.removeCallbacksAndMessages(null); requests.shutdownNow();artwork.shutdownNow();super.onDestroy();}
+    @Override protected void onStart(){super.onStart();ui.removeCallbacks(tick);if(detailSong!=null)tick.run();}
+    @Override public void onBackPressed(){if(detailSong!=null)leaveDetail();else if(searching){if(playback!=null)playback.clear();login();}else super.onBackPressed();}
+    @Override protected void onDestroy(){if(playback!=null)playback.listener=null;unbindService(connection);generation++; ui.removeCallbacksAndMessages(null); requests.shutdownNow();artwork.shutdownNow();super.onDestroy();}
 }

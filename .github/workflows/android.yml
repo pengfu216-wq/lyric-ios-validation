@@ -1,7 +1,7 @@
 name: Android release acceptance
 on:
   push:
-    branches: [playback-1.2]
+    branches: [background-1.2.5]
     paths: ['android/**', 'Lyric.apk', '.github/workflows/android.yml']
 permissions:
   contents: read

@@ -38,7 +38,7 @@ def tap(node):
 
 def view(query):
     adb("shell", "am force-stop app.lyricdesk.mobile")
-    adb("shell", "am start -W -n app.lyricdesk.mobile/.MainActivity")
+    adb("shell", "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
     for attempt in range(3):
         try:
             wait_node("content-desc", "网易云登录二维码", 30)
@@ -130,6 +130,26 @@ before = position()
 tap(wait_node("text", "开始播放"))
 wait_position(before + 2)
 picture("android-playing")
+at_home = position()
+adb("shell", "input keyevent KEYCODE_HOME")
+time.sleep(2)
+assert device.app_current()["package"] != "app.lyricdesk.mobile"
+services = adb("shell","dumpsys","activity","services","app.lyricdesk.mobile")
+assert "PlaybackService" in services and "isForeground=true" in services, services
+time.sleep(13)
+adb("shell", "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
+wait_node("text", "暂停")
+after_home = position()
+assert after_home - at_home >= 13, (at_home,after_home)
+print(f"Android background playback verified: {at_home}s to {after_home}s", flush=True)
+picture("android-returned")
+tap(wait_node("text","暂停"))
+paused_at = position()
+adb("shell","input keyevent KEYCODE_HOME")
+time.sleep(5)
+adb("shell", "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
+wait_node("text","开始播放")
+assert abs(position()-paused_at) <= 1
 view("Hello")
 wait_node("content-desc", "Hello，专辑封面")
 picture("android-search")
