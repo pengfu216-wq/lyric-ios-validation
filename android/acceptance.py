@@ -1,0 +1,75 @@
+"""Drive the installed release APK through the Android UI and read back both downloads."""
+import os
+import re
+import shlex
+import subprocess
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+
+def adb(*args):
+    return subprocess.check_output(["adb", *args], timeout=35).decode().strip()
+
+
+def snapshot():
+    adb("shell", "uiautomator dump /sdcard/window.xml >/dev/null")
+    return ET.fromstring(adb("exec-out", "cat", "/sdcard/window.xml"))
+
+
+def wait_node(attr, value, timeout=65):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        root = snapshot()
+        for node in root.iter("node"):
+            if node.get(attr) == value:
+                return node
+        time.sleep(1)
+    raise AssertionError((attr, value, [n.get("text") for n in root.iter("node") if n.get("text")]))
+
+
+def tap(node):
+    x, y, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
+    adb("shell", "input", "tap", str((x+x2)//2), str((y+y2)//2))
+
+
+def view(query):
+    adb("shell", "am force-stop app.lyricdesk.mobile")
+    adb("shell", "am start -W -n app.lyricdesk.mobile/.MainActivity")
+    wait_node("content-desc", "网易云登录二维码")
+    tap(wait_node("text", "进入歌曲搜索"))
+    tap(wait_node("class", "android.widget.EditText"))
+    adb("shell", "input text " + shlex.quote(query.replace(" ", "%s")))
+    adb("shell", "input keyevent 66")
+    wait_node("text", "搜索结果")
+
+
+def export(title, action, ext):
+    # Scope the button to the row containing the exact song name.
+    root = snapshot()
+    for row in root.iter("node"):
+        if row.get("class") != "android.widget.ListView":
+            continue
+        for child in row:
+            elements = list(child.iter("node"))
+            if any(n.get("text") == title for n in elements):
+                tap(next(n for n in elements if n.get("text") == action))
+                name = title + "." + ext
+                wait_node("text", "已保存至 下载/网易云歌词/" + name, 100)
+                adb("pull", "/sdcard/Download/网易云歌词/" + name, name)
+                return Path(name)
+    raise AssertionError("song row missing: " + title)
+
+
+view("Hello")
+lyrics = export("Hello", "下载 LRC", "lrc")
+rows = re.findall(r"^\[\d+:\d{2}", lyrics.read_text(encoding="utf-8"), re.M)
+assert rows
+print("LRC verified:", len(rows), "timed lines", flush=True)
+view("Hello (BPM) 2024")
+wait_node("content-desc", "Hello (BPM) 2024，专辑封面")
+audio = export("Hello (BPM) 2024", "下载音频", "mp3")
+decoder = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", str(audio), "-f", "null", "-"], check=True)
+seconds = float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(audio)]))
+assert seconds > 30
+print(f"Android acceptance 5/5. MP3 verified: {audio.stat().st_size} bytes, {seconds:.2f} seconds", flush=True)
