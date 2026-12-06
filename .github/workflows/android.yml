@@ -32,8 +32,10 @@ jobs:
             export ANDROID_AVD_HOME="$(dirname "$ini")"
           fi
           "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx lyric
+          dns=$(awk '$1=="nameserver" && $2 !~ /^127\./ && $2 ~ /^[0-9.]+$/ {print $2; exit}' /run/systemd/resolve/resolv.conf)
+          getent ahostsv4 music.163.com | head -1
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -avd lyric -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -memory 2048 -cores 2 -feature -Vulkan > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd lyric -dns-server "${dns:-8.8.8.8}" -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader -memory 2048 -cores 2 -feature -Vulkan > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           for i in $(seq 1 60); do
             kill -0 "$pid" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
@@ -43,6 +45,10 @@ jobs:
           timeout 15 adb wait-for-device
           timeout 420 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 3; done'
           adb shell input keyevent 82
+          for i in $(seq 1 20); do
+            if adb shell ping -c 1 -W 1 music.163.com 2>&1 | grep -q "PING "; then break; fi
+            sleep 2
+          done
       - name: Install signed APK and test on Android 15
         run: |
           adb install Lyric.apk

@@ -35,7 +35,14 @@ def tap(node):
 def view(query):
     adb("shell", "am force-stop app.lyricdesk.mobile")
     adb("shell", "am start -W -n app.lyricdesk.mobile/.MainActivity")
-    wait_node("content-desc", "网易云登录二维码")
+    for attempt in range(3):
+        try:
+            wait_node("content-desc", "网易云登录二维码", 30)
+            break
+        except AssertionError:
+            if attempt == 2:
+                raise
+            tap(wait_node("text", "刷新二维码"))
     tap(wait_node("text", "进入歌曲搜索"))
     tap(wait_node("class", "android.widget.EditText"))
     adb("shell", "input text " + shlex.quote(query.replace(" ", "%s")))
