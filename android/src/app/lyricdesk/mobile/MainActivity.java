@@ -1,6 +1,8 @@
 package app.lyricdesk.mobile;
 
 import android.app.Activity;
+import android.media.AudioAttributes;
+import android.media.MediaPlayer;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -136,12 +138,17 @@ public final class MainActivity extends Activity {
         });
     }
     private final class Row extends LinearLayout {
-        final ImageView cover; final TextView title,artist;
+        final Button preview; final ImageView cover; final TextView title,artist;
         JSONObject song;
         Row(){
             super(MainActivity.this); setGravity(Gravity.CENTER_VERTICAL);
             setPadding(0,dp(6),0,dp(6));
-            cover=new ImageView(MainActivity.this); cover.setScaleType(ImageView.ScaleType.CENTER_CROP); addView(cover,dp(60),dp(60));
+            cover=new ImageView(MainActivity.this); cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            FrameLayout frame=new FrameLayout(MainActivity.this); frame.addView(cover,-1,-1);
+            preview=button("▶",()->toggle(song));preview.setPadding(0,0,0,0);preview.setTextColor(0xffffffff);
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();bg.setColor(0xaa151515);bg.setCornerRadius(dp(18));preview.setBackground(bg);
+            frame.addView(preview,new FrameLayout.LayoutParams(dp(36),dp(36),Gravity.CENTER));addView(frame,dp(60),dp(60));
+            setOnClickListener(v->showDetail(this));
             LinearLayout info=new LinearLayout(MainActivity.this); info.setPadding(dp(10),0,0,0);
             info.setOrientation(LinearLayout.VERTICAL); addView(info,new LinearLayout.LayoutParams(0,-2,1));
             title=text("",18); artist=text("",14); title.setSingleLine(); artist.setSingleLine(); info.addView(title); info.addView(artist);
@@ -149,7 +156,7 @@ public final class MainActivity extends Activity {
             actions.addView(button("下载 LRC",()->download(song,false))); actions.addView(button("下载音频",()->download(song,true)));
         }
         void bind(JSONObject s){
-            song=s; String name=s.optString("name"); title.setText(name);
+            song=s; updatePreview(); String name=s.optString("name"); title.setText(name);
             JSONArray artists=s.optJSONArray("ar"); StringBuilder a=new StringBuilder();
             if(artists!=null)for(int i=0;i<artists.length();i++){
                 JSONObject person=artists.optJSONObject(i); if(person==null)continue;
@@ -170,6 +177,11 @@ public final class MainActivity extends Activity {
                     }
                 } catch(Exception ignored){ /* Keep placeholder if artwork is unavailable. */ }
             });
+        }
+        void updatePreview(){
+            if(song==null)return;
+            boolean on=playing && track.equals(song.optString("id"));
+            preview.setText(on?"Ⅱ":"▶");preview.setContentDescription((on?"暂停试听 ":"播放试听 ")+song.optString("name"));
         }
         void showCover(Bitmap bitmap,String name){cover.setImageBitmap(bitmap);cover.setContentDescription(name+"，专辑封面");}
     }
@@ -200,6 +212,126 @@ public final class MainActivity extends Activity {
             ui.post(()->{saving=false;if(active(token))status.setText(msg);});
         });
     }
-    @Override public void onBackPressed(){if(searching)login();else super.onBackPressed();}
-    @Override protected void onDestroy(){generation++; ui.removeCallbacksAndMessages(null); requests.shutdownNow();artwork.shutdownNow();super.onDestroy();}
+    private MediaPlayer player;
+    private int playRequest;
+    private String track="";
+    private boolean ready, playing, dragging;
+    private JSONObject detailSong;
+    private LinearLayout savedPage;
+    private TextView savedStatus, clock;
+    private Button control;
+    private SeekBar seek;
+    private final Runnable tick=new Runnable(){
+        @Override public void run(){
+            if(detailSong!=null){updateTransport();ui.postDelayed(this,900);}
+        }
+    };
+
+    private void releasePlayer(){
+        playRequest++; playing=false; ready=false; track="";
+        if(player!=null){player.release();player=null;}
+    }
+    private void refreshButtons(){
+        if(results!=null)for(int i=0;i<results.getChildCount();i++){
+            View v=results.getChildAt(i); if(v instanceof Row)((Row)v).updatePreview();
+        }
+        if(detailSong!=null)updateTransport();
+    }
+    private void toggle(JSONObject song){
+        String id=song.optString("id");
+        if(track.equals(id)){
+            playing=!playing;
+            if(ready){if(playing)player.start();else player.pause();}
+            refreshButtons();return;
+        }
+        releasePlayer(); int token=playRequest; track=id; playing=true;refreshButtons();
+        requests.execute(()->{
+            try{
+                JSONArray items=Net.api("/api/song/enhance/player/url","ids","["+id+"]","br","128000").optJSONArray("data");
+                JSONObject item=items==null?null:items.optJSONObject(0);
+                if(item==null || !id.equals(item.optString("id")) || item.isNull("url"))throw new IOException("当前帐号暂无这首歌的试听音源");
+                String url=Net.media(item.getString("url")).toString();
+                ui.post(()->{
+                    if(token!=playRequest || isDestroyed())return;
+                    try{
+                        player=new MediaPlayer();
+                        player.setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build());
+                        player.setOnErrorListener((mp,what,extra)->{playFailed(token,"音频播放失败，请重试");return true;});
+                        player.setOnPreparedListener(mp->{
+                            if(token!=playRequest)return;
+                            ready=true;if(playing)mp.start();refreshButtons();
+                        });
+                        player.setOnCompletionListener(mp->{
+                            if(token!=playRequest)return;
+                            playing=false;mp.seekTo(0);refreshButtons();
+                        });
+                        player.setDataSource(url);player.prepareAsync();
+                    }catch(Exception e){playFailed(token,reason(e));}
+                });
+            }catch(Exception e){ui.post(()->playFailed(token,reason(e)));}
+        });
+    }
+    private void playFailed(int token,String message){
+        if(token!=playRequest)return;
+        releasePlayer();refreshButtons();status.setText(message);
+    }
+    private String timeLabel(int millis){
+        int seconds=Math.max(0,millis/1000);
+        return String.format(java.util.Locale.ROOT,"%d:%02d",seconds/60,seconds%60);
+    }
+    private void updateTransport(){
+        boolean same=track.equals(detailSong.optString("id"));
+        boolean live=same && ready;
+        int total=live?player.getDuration():detailSong.optInt("dt");
+        int pos=live?player.getCurrentPosition():0;
+        seek.setEnabled(live && total>0);seek.setMax(Math.max(total,1));
+        if(!dragging)seek.setProgress(pos);
+        clock.setText(timeLabel(dragging?seek.getProgress():pos)+" / "+timeLabel(total));
+        control.setText(same && playing?"暂停":"开始播放");
+    }
+    private void showDetail(Row row){
+        JSONObject song=row.song;
+        if(detailSong!=null || song==null)return;
+        savedPage=page;savedStatus=status;detailSong=song;
+        page("歌曲详情");
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(0,dp(12),0,dp(16));
+        ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        image.setImageDrawable(row.cover.getDrawable());header.addView(image,dp(84),dp(84));
+        LinearLayout meta=new LinearLayout(this);meta.setOrientation(LinearLayout.VERTICAL);
+        meta.setPadding(dp(14),0,0,0);
+        TextView title=text(song.optString("name"),22);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+        meta.addView(title);meta.addView(text(row.artist.getText().toString(),16));header.addView(meta);page.addView(header);
+        page.addView(text("歌词",19));TextView words=text("正在获取歌词…",18);
+        words.setLineSpacing(dp(6),1);words.setTextIsSelectable(true);
+        ScrollView scroll=new ScrollView(this);scroll.setBackgroundColor(0xfff6f6f8);scroll.setPadding(dp(12),dp(12),dp(12),dp(12));
+        scroll.addView(words);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));page.addView(status);
+        clock=text("",14);clock.setTypeface(Typeface.MONOSPACE);page.addView(clock);
+        seek=new SeekBar(this);seek.setContentDescription("歌曲进度");page.addView(seek,-1,dp(48));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            public void onStartTrackingTouch(SeekBar b){dragging=true;}
+            public void onStopTrackingTouch(SeekBar b){dragging=false;if(ready && track.equals(song.optString("id")))player.seekTo(b.getProgress());}
+            public void onProgressChanged(SeekBar b,int value,boolean user){if(user)clock.setText(timeLabel(value)+" / "+timeLabel(b.getMax()));}
+        });
+        control=button("开始播放",()->toggle(song));page.addView(control);tick.run();
+        int token=generation;
+        requests.execute(()->{
+            try{
+                JSONObject lyrics=Net.api("/api/song/lyric","id",song.optString("id"),"lv","-1").optJSONObject("lrc");
+                String content=lyrics==null?"":lyrics.optString("lyric","").replaceAll("\\[[0-9]+:[0-9.:]+\\][ \\t]*","").trim();
+                ui.post(()->{if(active(token))words.setText(content.isEmpty()?"暂无歌词":content);});
+            }catch(Exception e){ui.post(()->{if(active(token))words.setText(reason(e));});}
+        });
+    }
+    private void leaveDetail(){
+        ui.removeCallbacks(tick);generation++;detailSong=null;dragging=false;
+        page=savedPage;status=savedStatus;savedPage=null;savedStatus=null;setContentView(page);refreshButtons();
+    }
+    @Override protected void onStop(){
+        super.onStop();
+        if(playing){playing=false;if(ready)player.pause();refreshButtons();}
+    }
+
+    @Override public void onBackPressed(){if(detailSong!=null)leaveDetail();else if(searching){releasePlayer();login();}else super.onBackPressed();}
+    @Override protected void onDestroy(){releasePlayer();generation++; ui.removeCallbacksAndMessages(null); requests.shutdownNow();artwork.shutdownNow();super.onDestroy();}
 }

@@ -72,3 +72,56 @@ decoder = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-xerror", "-i", 
 seconds = float(subprocess.check_output(["ffprobe","-v","error","-show_entries","format=duration","-of","csv=p=0",str(audio)]))
 assert seconds > 30
 print(f"Android acceptance 5/5. MP3 verified: {audio.stat().st_size} bytes, {seconds:.2f} seconds", flush=True)
+
+
+def picture(name):
+    folder = Path("screenshots")
+    folder.mkdir(exist_ok=True)
+    (folder / (name + ".png")).write_bytes(subprocess.check_output(["adb", "exec-out", "screencap", "-p"]))
+
+
+def position():
+    for node in snapshot().iter("node"):
+        match = re.fullmatch(r"(\d+):(\d+) / \d+:\d+", node.get("text", ""))
+        if match:
+            return int(match[1])*60 + int(match[2])
+    return -1
+
+
+def wait_position(minimum):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if position() >= minimum:
+            return
+    raise AssertionError("playback did not reach " + str(minimum))
+
+
+title = "Hello (BPM) 2024"
+tap(wait_node("content-desc", "播放试听 " + title))
+tap(wait_node("text", title))
+wait_node("text", "歌曲详情")
+wait_position(2)
+tap(wait_node("text", "暂停"))
+paused = position()
+time.sleep(2)
+assert abs(position() - paused) <= 1
+slider = wait_node("content-desc", "歌曲进度")
+x, y, x2, y2 = map(int, re.findall(r"\d+", slider.get("bounds")))
+adb("shell", "input", "tap", str((x+x2)//2), str((y+y2)//2))
+wait_position(40)
+before = position()
+tap(wait_node("text", "开始播放"))
+wait_position(before + 2)
+picture("android-playing")
+view("Hello")
+wait_node("content-desc", "Hello，专辑封面")
+picture("android-search")
+tap(wait_node("text", "Hello"))
+wait_node("text", "歌曲详情")
+for _ in range(20):
+    if any("Adele" in n.get("text","") and "\n" in n.get("text","") for n in snapshot().iter("node")):
+        break
+else:
+    raise AssertionError("song lyrics missing")
+picture("android-detail")
+print("Preview, detail lyrics, pause, seek and resume verified", flush=True)

@@ -45,10 +45,134 @@ static NSURL *exportPath(NSDictionary *song, NSString *extension, NSError **erro
     return [dir URLByAppendingPathComponent:[name stringByAppendingPathExtension:extension]];
 }
 
+static NSString *playClock(double seconds) {
+    NSInteger n = isfinite(seconds) && seconds > 0 ? (NSInteger)seconds : 0;
+    return [NSString stringWithFormat:@"%ld:%02ld",(long)(n / 60),(long)(n % 60)];
+}
+
+@interface Playback : NSObject
+@property(nonatomic,strong) AVPlayer *player;
+@property(nonatomic,copy) NSNumber *songID;
+@property(nonatomic,copy) NSString *issue;
+@property(nonatomic) BOOL wantsPlay;
+@property(nonatomic) NSUInteger request;
+@property(nonatomic,copy) void (^changed)(void);
+@end
+@implementation Playback
+- (void)notify { if (self.changed) self.changed(); }
+- (void)halt {
+    self.request++; [self.player pause]; self.player = nil;
+    self.songID = nil; self.issue = nil; self.wantsPlay = NO; [self notify];
+}
+- (instancetype)init {
+    if ((self = [super init])) {
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(background:) name:UIApplicationDidEnterBackgroundNotification object:nil];
+    }
+    return self;
+}
+- (void)background:(NSNotification *)note {
+    self.wantsPlay = NO; [self.player pause]; [self notify];
+}
+- (void)ended:(NSNotification *)n {
+    if (self.player && n.object == self.player.currentItem) {
+        self.wantsPlay = NO; [self.player seekToTime:kCMTimeZero]; [self notify];
+    }
+}
+- (void)toggle:(NSDictionary *)song {
+    NSNumber *key = song[@"id"];
+    if ([self.songID isEqual:key] && !self.issue && self.player.status != AVPlayerStatusFailed && self.player.currentItem.status != AVPlayerItemStatusFailed) {
+        self.wantsPlay = !self.wantsPlay;
+        if (self.wantsPlay) [self.player play]; else [self.player pause];
+        [self notify]; return;
+    }
+    [self halt]; self.songID = key; self.wantsPlay = YES; NSUInteger token = self.request;
+    [self notify];
+    fetch(@"/api/song/enhance/player/url",@{@"ids":[NSString stringWithFormat:@"[%@]",key],@"br":@128000},^(NSDictionary *json,NSString *error){
+        if (token != self.request) return;
+        NSArray *items = json[@"data"];
+        NSDictionary *item = [items isKindOfClass:NSArray.class] ? items.firstObject : nil;
+        NSURL *url = [item isKindOfClass:NSDictionary.class] && [key isEqual:item[@"id"]] ? mediaURL(item[@"url"]) : nil;
+        if (!url) { self.wantsPlay = NO; self.issue = error ?: @"当前帐号暂无这首歌的试听音源"; }
+        else {
+            self.player = [AVPlayer playerWithURL:url];
+            if (self.wantsPlay) [self.player play];
+        }
+        [self notify];
+    });
+}
+@end
+
+@interface SongDetail : UIViewController
+@property(nonatomic,strong) NSDictionary *song;
+@property(nonatomic,strong) Playback *playback;
+@property(nonatomic,strong) UIImage *artwork;
+@end
+@implementation SongDetail {
+    UILabel *_clock;
+    UIButton *_control;
+    UISlider *_slider;
+    UITextView *_words;
+    NSTimer *_timer;
+}
+- (void)viewDidLoad {
+    [super viewDidLoad]; self.title = @"歌曲详情";
+    self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
+    self.view.backgroundColor = UIColor.systemBackgroundColor;
+    UIImageView *art = [[UIImageView alloc] initWithImage:self.artwork ?: [UIImage systemImageNamed:@"music.note"]];
+    art.contentMode = UIViewContentModeScaleAspectFill; art.clipsToBounds = YES; art.layer.cornerRadius = 12;
+    [art.widthAnchor constraintEqualToConstant:84].active = YES; [art.heightAnchor constraintEqualToConstant:84].active = YES;
+    UILabel *title = [UILabel new]; title.text = self.song[@"name"]; title.numberOfLines = 2; title.font = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
+    UILabel *artist = [UILabel new]; artist.text = [[self.song[@"ar"] valueForKey:@"name"] componentsJoinedByString:@" / "]; artist.textColor = UIColor.secondaryLabelColor;
+    UIStackView *meta = [[UIStackView alloc] initWithArrangedSubviews:@[title,artist]]; meta.axis = UILayoutConstraintAxisVertical; meta.spacing = 6;
+    UIStackView *head = [[UIStackView alloc] initWithArrangedSubviews:@[art,meta]]; head.spacing = 16; head.alignment = UIStackViewAlignmentCenter;
+    UILabel *heading = [UILabel new]; heading.text = @"歌词"; heading.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    _words = [UITextView new]; _words.editable = NO; _words.text = @"正在获取歌词…"; _words.accessibilityIdentifier = @"songLyrics";
+    _words.font = [UIFont systemFontOfSize:18]; _words.backgroundColor = UIColor.secondarySystemBackgroundColor; _words.layer.cornerRadius = 14; _words.textContainerInset = UIEdgeInsetsMake(14,12,14,12);
+    _clock = [UILabel new]; _clock.accessibilityIdentifier = @"elapsed"; _clock.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightRegular];
+    _slider = [UISlider new]; _slider.continuous = NO; _slider.accessibilityLabel = @"歌曲进度"; [_slider addTarget:self action:@selector(seek) forControlEvents:UIControlEventValueChanged];
+    _control = button(@"开始播放",self,@selector(toggle)); _control.accessibilityIdentifier = @"transport";
+    _control.backgroundColor = UIColor.systemRedColor; [_control setTitleColor:UIColor.whiteColor forState:UIControlStateNormal]; _control.layer.cornerRadius = 12;
+    [_control.heightAnchor constraintEqualToConstant:48].active = YES;
+    UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[head,heading,_words,_clock,_slider,_control]];
+    stack.axis = UILayoutConstraintAxisVertical; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = NO; [self.view addSubview:stack];
+    UILayoutGuide *g = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[[stack.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:20],[stack.trailingAnchor constraintEqualToAnchor:g.trailingAnchor constant:-20],[stack.topAnchor constraintEqualToAnchor:g.topAnchor constant:10],[stack.bottomAnchor constraintEqualToAnchor:g.bottomAnchor constant:-12]]];
+    fetch(@"/api/song/lyric",@{@"id":self.song[@"id"],@"lv":@(-1)},^(NSDictionary *j,NSString *err){
+        NSString *lrc = [j[@"lrc"] isKindOfClass:NSDictionary.class] ? j[@"lrc"][@"lyric"] : nil;
+        if (![lrc isKindOfClass:NSString.class]) lrc = @"";
+        NSString *clean = [lrc stringByReplacingOccurrencesOfString:@"\\[[0-9]+:[0-9.:]+\\]\\s*" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0,lrc.length)];
+        self->_words.text = clean.length ? clean : (err ?: @"暂无歌词");
+    });
+}
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated]; [self update];
+    __weak SongDetail *weak = self;
+    _timer = [NSTimer scheduledTimerWithTimeInterval:0.4 repeats:YES block:^(NSTimer *t){[weak update];}];
+}
+- (void)viewWillDisappear:(BOOL)animated { [super viewWillDisappear:animated]; [_timer invalidate]; }
+- (void)update {
+    BOOL same = [self.playback.songID isEqual:self.song[@"id"]];
+    AVPlayer *p = same ? self.playback.player : nil;
+    double duration = p ? CMTimeGetSeconds(p.currentItem.duration) : 0;
+    BOOL ready = isfinite(duration) && duration>0;
+    double now = p ? CMTimeGetSeconds(p.currentTime) : 0;
+    _slider.enabled = ready; _slider.maximumValue = ready ? duration : 1;
+    if (!_slider.tracking) _slider.value = isfinite(now) ? now : 0;
+    NSString *issue = same ? self.playback.issue : nil;
+    if (p.currentItem.status == AVPlayerItemStatusFailed) issue = @"音频播放失败，请重试";
+    _clock.text = issue ?: [NSString stringWithFormat:@"%@ / %@",playClock(now),playClock(ready ? duration : [self.song[@"dt"] doubleValue]/1000)];
+    [_control setTitle:same && self.playback.wantsPlay && !issue ? @"暂停" : @"开始播放" forState:UIControlStateNormal];
+}
+- (void)seek { if (_slider.enabled) [self.playback.player seekToTime:CMTimeMakeWithSeconds(_slider.value,600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; }
+- (void)toggle {[self.playback toggle:self.song]; [self update];}
+@end
+
 @interface SongCell : UITableViewCell
 @property(nonatomic,strong) UIImageView *cover;
 @property(nonatomic,strong) UILabel *titleLabel;
 @property(nonatomic,strong) UILabel *artist;
+@property(nonatomic,strong) UIButton *preview;
 @property(nonatomic,strong) UIButton *lyrics;
 @property(nonatomic,strong) UIButton *audio;
 @property(nonatomic,strong) NSURL *representedURL;
@@ -76,6 +200,11 @@ static NSURL *exportPath(NSDictionary *song, NSString *extension, NSError **erro
     [self.contentView addSubview:row];
     UILayoutGuide *g = self.contentView.layoutMarginsGuide;
     [NSLayoutConstraint activateConstraints:@[[row.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],[row.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],[row.centerYAnchor constraintEqualToAnchor:self.contentView.centerYAnchor],[_cover.widthAnchor constraintEqualToConstant:60],[_cover.heightAnchor constraintEqualToConstant:60],[actions.heightAnchor constraintEqualToConstant:44]]];
+    _preview = [UIButton buttonWithType:UIButtonTypeSystem]; _preview.translatesAutoresizingMaskIntoConstraints = NO;
+    _preview.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:.60]; _preview.layer.cornerRadius = 16; _preview.tintColor = UIColor.whiteColor;
+    _preview.accessibilityIdentifier = @"coverPlay";
+    [self.contentView addSubview:_preview];
+    [NSLayoutConstraint activateConstraints:@[[_preview.centerXAnchor constraintEqualToAnchor:_cover.centerXAnchor],[_preview.centerYAnchor constraintEqualToAnchor:_cover.centerYAnchor],[_preview.widthAnchor constraintEqualToConstant:32],[_preview.heightAnchor constraintEqualToConstant:32]]];
     self.selectionStyle = UITableViewCellSelectionStyleNone;
     return self;
 }
@@ -113,10 +242,13 @@ static NSURL *exportPath(NSDictionary *song, NSString *extension, NSError **erro
     BOOL _saving;
     NSURL *_temp;
     NSCache *_covers;
+    Playback *_playback;
 }
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.title = @"歌曲搜索";
+    _playback = [Playback new]; __weak Search *weak = self;
+    _playback.changed = ^{[weak refreshPreviews];};
     _covers = [NSCache new]; _covers.countLimit = 100;
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
     _bar = [[UISearchBar alloc] initWithFrame:CGRectMake(0,0,320,56)];
@@ -148,18 +280,42 @@ static NSURL *exportPath(NSDictionary *song, NSString *extension, NSError **erro
     SongCell *cell = [tv dequeueReusableCellWithIdentifier:@"song"];
     if (!cell) {
         cell = [[SongCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"song"];
+        [cell.preview addTarget:self action:@selector(preview:) forControlEvents:UIControlEventTouchUpInside];
         [cell.lyrics addTarget:self action:@selector(download:) forControlEvents:UIControlEventTouchUpInside];
         [cell.audio addTarget:self action:@selector(downloadAudio:) forControlEvents:UIControlEventTouchUpInside];
     }
     NSDictionary *song = _songs[index.row];
     cell.titleLabel.text = song[@"name"];
     cell.artist.text = [[(song[@"ar"] ?: song[@"artists"]) valueForKey:@"name"] componentsJoinedByString:@" / "];
-    cell.lyrics.tag = cell.audio.tag = index.row;
+    cell.preview.tag = cell.lyrics.tag = cell.audio.tag = index.row;
+    [self stylePreview:cell song:song];
     NSURL *art = mediaURL(song[@"al"][@"picUrl"]);
     NSURLComponents *thumb = art ? [NSURLComponents componentsWithURL:art resolvingAgainstBaseURL:NO] : nil;
     if (thumb && !thumb.query.length) thumb.query = @"param=180y180";
     [cell loadCover:thumb.URL cache:_covers];
     return cell;
+}
+- (void)stylePreview:(SongCell *)cell song:(NSDictionary *)song {
+    BOOL playing = _playback.wantsPlay && [_playback.songID isEqual:song[@"id"]];
+    [cell.preview setImage:[UIImage systemImageNamed:playing ? @"pause.fill" : @"play.fill"] forState:UIControlStateNormal];
+    cell.preview.accessibilityLabel = playing ? @"暂停试听" : @"播放试听";
+}
+- (void)refreshPreviews {
+    for (NSIndexPath *index in self.tableView.indexPathsForVisibleRows)
+        if (index.row < _songs.count) [self stylePreview:(SongCell *)[self.tableView cellForRowAtIndexPath:index] song:_songs[index.row]];
+    if (_playback.issue && self.view.window) self.navigationItem.prompt = _playback.issue;
+}
+- (void)preview:(UIButton *)sender {
+    self.navigationItem.prompt = nil;
+    if (sender.tag < _songs.count) [_playback toggle:_songs[sender.tag]];
+}
+- (void)tableView:(UITableView *)table didSelectRowAtIndexPath:(NSIndexPath *)index {
+    SongDetail *detail = [SongDetail new]; detail.song = _songs[index.row]; detail.playback = _playback;
+    detail.artwork = ((SongCell *)[table cellForRowAtIndexPath:index]).cover.image;
+    [self.navigationController pushViewController:detail animated:YES];
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated]; if (self.isMovingFromParentViewController) [_playback halt];
 }
 - (void)message:(NSString *)message {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"下载提示" message:message preferredStyle:UIAlertControllerStyleAlert];

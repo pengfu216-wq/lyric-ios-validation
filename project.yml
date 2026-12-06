@@ -6,15 +6,17 @@ targets:
   Lyric:
     type: application
     platform: iOS
-    sources: [main.m]
+    sources: [main.m, Assets.xcassets]
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: Info.plist
         PRODUCT_BUNDLE_IDENTIFIER: app.lyricdesk.mobile
         TARGETED_DEVICE_FAMILY: "1"
         CLANG_ENABLE_OBJC_ARC: YES
     dependencies:
       - sdk: AVFoundation.framework
+      - sdk: CoreMedia.framework
       - sdk: CoreImage.framework
       - sdk: QuartzCore.framework
   Acceptance:

@@ -1,7 +1,7 @@
 name: Android release acceptance
 on:
   push:
-    branches: [android-1.1.0]
+    branches: [playback-1.2]
     paths: ['android/**', 'Lyric.apk', '.github/workflows/android.yml']
 permissions:
   contents: read
@@ -48,6 +48,11 @@ jobs:
           adb install Lyric.apk
           python android/acceptance.py
           sha256sum Lyric.apk Lyric.ipa
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Android-screens
+          path: screenshots/*.png
       - name: Diagnose emulator failure
         if: failure()
         run: |
