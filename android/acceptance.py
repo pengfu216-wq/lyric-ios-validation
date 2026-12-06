@@ -96,9 +96,15 @@ def wait_position(minimum):
     raise AssertionError("playback did not reach " + str(minimum))
 
 
+def open_row(title):
+    root = snapshot()
+    listing = next(n for n in root.iter("node") if n.get("class") == "android.widget.ListView")
+    tap(next(n for n in listing.iter("node") if n.get("text") == title))
+
+
 title = "Hello (BPM) 2024"
 tap(wait_node("content-desc", "播放试听 " + title))
-tap(wait_node("text", title))
+open_row(title)
 wait_node("text", "歌曲详情")
 wait_position(2)
 tap(wait_node("text", "暂停"))
@@ -116,7 +122,7 @@ picture("android-playing")
 view("Hello")
 wait_node("content-desc", "Hello，专辑封面")
 picture("android-search")
-tap(wait_node("text", "Hello"))
+open_row("Hello")
 wait_node("text", "歌曲详情")
 for _ in range(20):
     if any("Adele" in n.get("text","") and "\n" in n.get("text","") for n in snapshot().iter("node")):
