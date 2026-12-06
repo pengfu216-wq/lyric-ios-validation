@@ -1,0 +1,37 @@
+name: Lyric
+options:
+  deploymentTarget:
+    iOS: "14.0"
+targets:
+  Lyric:
+    type: application
+    platform: iOS
+    sources: [main.m]
+    settings:
+      base:
+        INFOPLIST_FILE: Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: app.lyricdesk.mobile
+        TARGETED_DEVICE_FAMILY: "1"
+        CLANG_ENABLE_OBJC_ARC: YES
+    dependencies:
+      - sdk: CoreImage.framework
+      - sdk: QuartzCore.framework
+  Acceptance:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Lyric
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.lyricdesk.acceptance
+        TEST_TARGET_NAME: Lyric
+schemes:
+  Lyric:
+    build:
+      targets:
+        Lyric: all
+        Acceptance: [test]
+    test:
+      targets: [Acceptance]
