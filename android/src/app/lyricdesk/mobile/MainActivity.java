@@ -83,7 +83,7 @@ public final class MainActivity extends Activity {
         int token=generation; status.setText("正在获取二维码…");
         requests.execute(()->{
             try {
-                String key=Net.api("/api/login/qrcode/unikey","type","1","timestamp",""+System.currentTimeMillis()).getString("unikey");
+                String key=Net.api("/api/login/qrcode/unikey","type","3","timestamp",""+System.currentTimeMillis()).getString("unikey");
                 Bitmap image=Net.qr(key);
                 ui.post(()->{if(active(token)){
                     qr.setImageBitmap(image); qr.setContentDescription("网易云登录二维码"); status.setText("请使用网易云音乐 App 扫码"); poll(token,key);
@@ -97,18 +97,26 @@ public final class MainActivity extends Activity {
             if(!active(token))return;
             requests.execute(()->{
                 try {
-                    int code=Net.api("/api/login/qrcode/client/login","type","1","key",key,"timestamp",""+System.currentTimeMillis()).optInt("code");
+                    int code=Net.api("/api/login/qrcode/client/login","type","3","key",key,"timestamp",""+System.currentTimeMillis()).optInt("code");
                     ui.post(()->{
                         if(!active(token))return;
                         if(code==801 || code==802){
-                            if(code==802)status.setText("已扫码，请在网易云音乐中确认");
+                            status.setText(code==802?"已扫码，请在网易云音乐中确认":"请使用网易云音乐 App 扫码");
                             poll(token,key);
-                        } else if(code==803 && loggedIn()) searchPage();
-                        else {qr.setImageDrawable(null); qr.setContentDescription(null); status.setText("二维码已失效，请刷新");}
+                        } else if(code==803) {
+                            if(loggedIn())searchPage();
+                            else {qr.setImageDrawable(null);qr.setContentDescription(null);status.setText("已确认，但未取得登录凭据，请刷新重试");}
+                        } else if(code==800){
+                            qr.setImageDrawable(null); qr.setContentDescription(null);status.setText("二维码已过期，正在刷新…");
+                            ui.postDelayed(()->{if(active(token))login();},1000);
+                        } else retryPoll(token,key);
                     });
-                } catch(Exception e){error(token,e);}
+                } catch(Exception e){ui.post(()->retryPoll(token,key));}
             });
         },2000);
+    }
+    private void retryPoll(int token,String key){
+        if(active(token)){status.setText("正在重试扫码状态查询…");poll(token,key);}
     }
     private void searchPage() {
         searching=true; page("歌曲搜索");
