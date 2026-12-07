@@ -4,9 +4,9 @@ cd "$(dirname "$0")"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 xcodegen generate
-xcodebuild -quiet -project Lyric.xcodeproj -scheme Lyric -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$work/derived" CODE_SIGNING_ALLOWED=NO build
+xcodebuild archive -archivePath "$work/Lyric.xcarchive" -quiet -project Lyric.xcodeproj -scheme Lyric -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath "$work/derived" CODE_SIGNING_ALLOWED=NO
 mkdir "$work/Payload"
-cp -R "$work/derived/Build/Products/Release-iphoneos/Lyric.app" "$work/Payload/"
+cp -R "$work/Lyric.xcarchive/Products/Applications/Lyric.app" "$work/Payload/"
 test -f "$work/Payload/Lyric.app/Assets.car"
 (cd "$work" && zip -qr Lyric.ipa Payload)
 cp "$work/Lyric.ipa" .

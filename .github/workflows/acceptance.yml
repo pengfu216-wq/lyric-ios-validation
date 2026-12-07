@@ -13,15 +13,17 @@ permissions:
   contents: read
 jobs:
   acceptance:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Configure simulator
         run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
-          device=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(v["udid"] for k in reversed(sorted(d)) if ".iOS-" in k for v in d[k] if v["name"].startswith("iPhone")))')
+          device=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(v["udid"] for k in reversed(sorted(d)) if ".iOS-26-" in k for v in d[k] if v["name"].startswith("iPhone")))')
           echo "DEVICE=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
@@ -32,9 +34,11 @@ jobs:
           if [[ -d "$runtime/System/Library/ControlCenter" ]]; then
             find "$runtime/System/Library/ControlCenter" -name "*.bundle" -maxdepth 3 | head -80
           fi
+      - name: Compile release application and tests
+        run: xcodebuild build-for-testing -configuration Release -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/lyric-build"
       - name: Open app and export from search results
         id: ui
-        run: xcodebuild test -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -parallel-testing-enabled NO -testLanguage en -testRegion US -resultBundlePath Acceptance.xcresult
+        run: xcodebuild test-without-building -derivedDataPath "$RUNNER_TEMP/lyric-build" -configuration Release -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -parallel-testing-enabled NO -testLanguage en -testRegion US -resultBundlePath Acceptance.xcresult
       - name: Collect system UI diagnostics
         if: failure()
         run: |
