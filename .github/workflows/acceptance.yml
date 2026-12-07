@@ -13,12 +13,14 @@ permissions:
   contents: read
 jobs:
   acceptance:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Configure simulator
         run: |
+          toolchain=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          sudo xcode-select -s "$toolchain/Contents/Developer"
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
@@ -42,7 +44,7 @@ jobs:
           app="$dir/Payload/Lyric.app"
           test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "1.2.5"
           test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = "iPhoneOS"
-          lipo -verify_arch arm64 "$app/Lyric"
+          lipo "$app/Lyric" -verify_arch arm64
       - name: Compile release application and tests
         run: xcodebuild build-for-testing -configuration Release -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/lyric-build"
       - name: Open app and export from search results
