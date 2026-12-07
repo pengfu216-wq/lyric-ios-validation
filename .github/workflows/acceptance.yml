@@ -28,14 +28,17 @@ jobs:
       - name: Record simulator media control availability
         run: |
           xcrun simctl list runtimes
-          xcrun simctl spawn "$DEVICE" ls /System/Library/ControlCenter/Bundles || true
+          runtime=$(xcrun simctl getenv "$DEVICE" SIMULATOR_ROOT)
+          if [[ -d "$runtime/System/Library/ControlCenter" ]]; then
+            find "$runtime/System/Library/ControlCenter" -name "*.bundle" -maxdepth 3 | head -80
+          fi
       - name: Open app and export from search results
         run: xcodebuild test -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -parallel-testing-enabled NO -testLanguage en -testRegion US -resultBundlePath Acceptance.xcresult
       - name: Collect system UI diagnostics
         if: failure()
         run: |
           mkdir -p diagnostics
-          for name in ios-system-initial ios-gallery ios-returned; do
+          for name in ios-system-initial ios-gallery ios-returned ios-notification-center; do
             file=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers" -type f -name "$name.png" -print -quit)
             if [[ -n "$file" ]]; then cp "$file" "diagnostics/$name.png"; fi
           done

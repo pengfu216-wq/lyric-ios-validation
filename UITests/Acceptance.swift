@@ -78,11 +78,34 @@ final class Acceptance: XCTestCase {
             print("Control gallery: " + surface.debugDescription)
             try picture("ios-gallery")
             let media = surface.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS[c] %@", "Now Playing")).allElementsBoundByIndex
-            if let choice = media.first(where: {$0.isHittable && $0.elementType != .searchField}) {
+            if let choice = media.first(where: {$0.isHittable && !$0.label.contains("No Results") && $0.elementType != .searchField}) {
                 choice.tap()
                 Thread.sleep(forTimeInterval:1)
                 surface.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.89)).tap()
             }
+        }
+        if !systemButton("Pause").exists && !song.exists {
+            // Check the system's other Now Playing surface on simulator images without a CC module.
+            app.activate()
+            XCUIDevice.shared.press(.home)
+            let origin = board.coordinate(withNormalizedOffset: CGVector(dx:0.23,dy:0.003))
+            origin.press(forDuration:0.12,thenDragTo:board.coordinate(withNormalizedOffset:CGVector(dx:0.23,dy:0.88)))
+            Thread.sleep(forTimeInterval:2)
+            try picture("ios-notification-center")
+            print("Notification Center: " + board.debugDescription)
+            let nativePause = board.buttons.matching(NSPredicate(format:"label ==[c] %@", "Pause")).firstMatch
+            let nativeTrack = board.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS[c] %@", "Hello (BPM) 2024")).firstMatch
+            if nativePause.exists && nativeTrack.exists {
+                nativePause.tap()
+                let nativePlay = board.buttons.matching(NSPredicate(format:"label ==[c] %@", "Play")).firstMatch
+                XCTAssertTrue(nativePlay.waitForExistence(timeout:5))
+                nativePlay.tap()
+                XCTAssertTrue(nativePause.waitForExistence(timeout:5))
+                print("Native Notification Center transport verified. Control Center module unavailable on this simulator.")
+            }
+            app.activate()
+            XCTFail("Control Center Now Playing tile unavailable on this simulator")
+            return
         }
         print("Control center hierarchy: " + surface.debugDescription)
         let pause = systemButton("Pause")
@@ -95,6 +118,22 @@ final class Acceptance: XCTestCase {
         play.tap()
         XCTAssertTrue(pause.waitForExistence(timeout: 8))
         app.activate()
+    }
+
+    func testControlCenterTransport() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        app.buttons["进入歌曲搜索"].tap()
+        search("Hello (BPM) 2024", in: app)
+        let song = app.cells.containing(.staticText, identifier:"Hello (BPM) 2024").firstMatch
+        XCTAssertTrue(song.buttons["coverPlay"].waitForExistence(timeout:45))
+        song.buttons["coverPlay"].tap()
+        song.staticTexts["Hello (BPM) 2024"].tap()
+        let clock = app.staticTexts["elapsed"]
+        let advancing = XCTNSPredicateExpectation(predicate:NSPredicate { _,_ in self.elapsed(clock) >= 2 }, object:nil)
+        XCTAssertEqual(XCTWaiter.wait(for:[advancing], timeout:60),.completed)
+        try testSystemControls(app:app)
     }
 
     func testLyricsAndLaunch() throws {
@@ -161,7 +200,6 @@ final class Acceptance: XCTestCase {
         XCTAssertGreaterThanOrEqual(afterHome - atHome, 13)
         print("Background playback verified on iPhone: \(atHome)s to \(afterHome)s")
         try picture("ios-returned")
-        try testSystemControls(app:app)
         control.tap()
         let pausedAt = elapsed(clock)
         XCUIDevice.shared.press(.home)
