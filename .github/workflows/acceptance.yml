@@ -34,6 +34,15 @@ jobs:
           if [[ -d "$runtime/System/Library/ControlCenter" ]]; then
             find "$runtime/System/Library/ControlCenter" -name "*.bundle" -maxdepth 3 | head -80
           fi
+      - name: Validate device archive layout
+        run: |
+          bash build.sh
+          dir="$RUNNER_TEMP/lyric-device"
+          unzip -q Lyric.ipa -d "$dir"
+          app="$dir/Payload/Lyric.app"
+          test "$(plutil -extract CFBundleShortVersionString raw "$app/Info.plist")" = "1.2.5"
+          test "$(plutil -extract CFBundleSupportedPlatforms.0 raw "$app/Info.plist")" = "iPhoneOS"
+          lipo -verify_arch arm64 "$app/Lyric"
       - name: Compile release application and tests
         run: xcodebuild build-for-testing -configuration Release -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -derivedDataPath "$RUNNER_TEMP/lyric-build"
       - name: Open app and export from search results
@@ -101,8 +110,6 @@ jobs:
         with:
           name: iPhone-screens
           path: screenshots/*.png
-      - name: Build device IPA
-        run: bash build.sh
       - uses: actions/upload-artifact@v4
         with:
           name: Lyric-iPhone
