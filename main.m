@@ -532,7 +532,9 @@ static NSString *playClock(double seconds) {
         NSString *link = [@"https://music.163.com/login?codekey=" stringByAppendingString:key];
         CIFilter *filter = [CIFilter filterWithName:@"CIQRCodeGenerator"];
         [filter setValue:[link dataUsingEncoding:NSUTF8StringEncoding] forKey:@"inputMessage"];
-        CIImage *frame = [filter.outputImage imageByApplyingTransform:CGAffineTransformMakeScale(6,6)];
+        CIImage *code = filter.outputImage;
+        CIImage *margin = [[CIImage imageWithColor:[CIColor colorWithRed:1 green:1 blue:1]] imageByCroppingToRect:CGRectInset(code.extent,-4,-4)];
+        CIImage *frame = [[code imageByCompositingOverImage:margin] imageByApplyingTransform:CGAffineTransformMakeScale(6,6)];
         CGImageRef img = [[CIContext contextWithOptions:nil] createCGImage:frame fromRect:frame.extent];
         if (!img) {self->_status.text = @"二维码生成失败，请刷新"; return;}
         self->_qr.image = [UIImage imageWithCGImage:img]; CGImageRelease(img);
@@ -553,9 +555,10 @@ static NSString *playClock(double seconds) {
                     self->_qr.image = nil;
                     self->_status.text = loggedIn() ? @"登录成功" : @"未获取到登录凭据，请刷新重试";
                     if (loggedIn()) [self search]; break;
-                case 800:
+                case 800: {
                     self->_qr.image = nil; self->_status.text = @"二维码已过期，正在刷新…";
                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),dispatch_get_main_queue(), ^{if(token==self->_generation)[self refresh];}); break;
+                }
                 default:
                     self->_status.text = @"正在重试扫码状态查询…"; [self poll:key token:token]; break;
             }
