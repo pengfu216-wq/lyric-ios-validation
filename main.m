@@ -1,3 +1,4 @@
+#import <MediaPlayer/AVPlayerItem+MediaPlayerAdditions.h>
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
@@ -51,7 +52,7 @@ static NSString *playClock(double seconds) {
     return [NSString stringWithFormat:@"%ld:%02ld",(long)(n / 60),(long)(n % 60)];
 }
 
-@interface Playback : NSObject
+@interface Playback : NSObject <MPNowPlayingSessionDelegate>
 @property(nonatomic,strong) AVPlayer *player;
 @property(nonatomic,copy) NSNumber *songID;
 @property(nonatomic,copy) NSString *issue;
@@ -83,6 +84,13 @@ static NSString *playClock(double seconds) {
         MPNowPlayingInfoPropertyElapsedPlaybackTime:@(isfinite(elapsed) ? elapsed : 0),
         MPNowPlayingInfoPropertyPlaybackRate:@(self.wantsPlay ? self.player.rate : 0)} mutableCopy];
     if (self.artwork) info[MPMediaItemPropertyArtwork] = self.artwork;
+    if (@available(iOS 16.0, *)) {
+        // AVPlayer publishes its own elapsed time, rate and duration.
+        [info removeObjectsForKeys:@[MPMediaItemPropertyPlaybackDuration, MPNowPlayingInfoPropertyElapsedPlaybackTime, MPNowPlayingInfoPropertyPlaybackRate]];
+        AVPlayerItem *item = self.player.currentItem;
+        if (![item.nowPlayingInfo isEqual:info]) item.nowPlayingInfo = info;
+        return;
+    }
     self.infoCenter.nowPlayingInfo = info;
 }
 - (void)notify { [self publishNowPlaying]; if (self.changed) self.changed(); }
@@ -123,6 +131,12 @@ static NSString *playClock(double seconds) {
         self.sessionActive = NO;
     }
 }
+- (void)nowPlayingSessionDidChangeCanBecomeActive:(MPNowPlayingSession *)session API_AVAILABLE(ios(16.0)) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (session == self.mediaSession && self.wantsPlay && session.canBecomeActive && !session.isActive)
+            [session becomeActiveIfPossibleWithCompletion:nil];
+    });
+}
 - (void)play {
     if (!self.player) return;
     AVAudioSession *session = [AVAudioSession sharedInstance];
@@ -139,7 +153,8 @@ static NSString *playClock(double seconds) {
 - (void)halt {
     self.request++; [self.player pause];
     if (self.clockObserver) { [self.player removeTimeObserver:self.clockObserver]; self.clockObserver = nil; }
-    self.infoCenter.nowPlayingInfo = nil;
+    if (@available(iOS 16.0, *)) self.player.currentItem.nowPlayingInfo = nil;
+    else self.infoCenter.nowPlayingInfo = nil;
     for (NSArray *entry in self.remoteTargets) [(MPRemoteCommand *)entry[0] removeTarget:entry[1]];
     self.remoteTargets = nil;
     if (@available(iOS 16.0, *)) self.mediaSession = nil;
@@ -182,7 +197,9 @@ static NSString *playClock(double seconds) {
             self.player = [AVPlayer playerWithURL:url];
             if (@available(iOS 16.0, *)) {
                 self.mediaSession = [[MPNowPlayingSession alloc] initWithPlayers:@[self.player]];
-                self.mediaSession.automaticallyPublishesNowPlayingInfo = NO;
+                self.mediaSession.automaticallyPublishesNowPlayingInfo = YES;
+                self.mediaSession.delegate = self;
+                [self publishNowPlaying];
                 [self installRemoteCommands:self.mediaSession.remoteCommandCenter];
             } else {
                 [self installRemoteCommands:MPRemoteCommandCenter.sharedCommandCenter];
