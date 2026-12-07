@@ -1,4 +1,4 @@
-name: Publish validated mobile release
+name: Publish verified Android release
 on:
   push:
     branches: [publish-ipa-release]
@@ -10,21 +10,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8db446f5400ca94b5980a3cfd87bb79c2e1ca96a
-      - name: Publish and read back both packages
+          ref: 559517bc49e78c9845ba84ead252f921da41af1b
+      - name: Publish APK and verify the release download
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum -c <<< '4bc3c7a117aea5be87284b8d68b0b23c17803110d6a4634c77ddb0a9aacca22d  Lyric.apk'
-          sha256sum -c <<< '02ad00161d113720eb497be98fe6b17bb4ffe8d57f44019191e4ce1fba2b7699  Lyric.ipa'
+          set -euo pipefail
+          sha256sum -c <<< '15b8a27a5fba5b0f82a83976d4db9768986e33ee707ff148ac54fc2e7aaf4599  Lyric.apk'
           cat > "$RUNNER_TEMP/notes.md" <<'NOTES'
-          使用上传的鱼图作为应用图标。搜索后可轻点封面试听，点歌名进入歌词页，可暂停、恢复播放或拖动进度。可试听范围取决于网易云音乐为当前账号提供的音源。
+          Android 1.2.5 支持试听时切到后台继续播放，可在系统媒体卡片查看封面、歌名和歌手，暂停或继续播放。修正了二维码登录的状态处理。支持 Android 10 及以上版本。
 
-          Android 10 及以上使用已签名的 APK。iPhone 使用 IPA，真机安装需要签名。
+          Android 15 模拟器已验证启动与搜索、音频下载、LRC 导出、二维码生成与刷新、后台播放和系统媒体控制。真人扫码授权尚待复核。
 
-          [查看两端模拟器实拍截图](https://github.com/pengfu216-wq/lyric-ios-validation/tree/v1.2.0/screenshots/1.2.0)
+          [系统播放卡片实拍](https://github.com/pengfu216-wq/lyric-ios-validation/blob/v1.2.5/screenshots/1.2.5/android-system.png) · [自动验收记录](https://github.com/pengfu216-wq/lyric-ios-validation/actions/runs/47726461483)
           NOTES
-          gh release create v1.2.0 Lyric.apk Lyric.ipa screenshots/1.2.0/{ios,android}-preview.jpg --target "$(git rev-parse HEAD)" --title '网易云歌词 1.2.0' --notes-file "$RUNNER_TEMP/notes.md"
-          gh release download v1.2.0 --pattern 'Lyric.*' --dir "$RUNNER_TEMP/verified"
-          cmp Lyric.apk "$RUNNER_TEMP/verified/Lyric.apk"
-          cmp Lyric.ipa "$RUNNER_TEMP/verified/Lyric.ipa"
+          gh release create v1.2.5 Lyric.apk --draft --target "$(git rev-parse HEAD)" --title '网易云歌词 1.2.5（Android）' --notes-file "$RUNNER_TEMP/notes.md"
+          gh release download v1.2.5 --pattern 'Lyric.apk' --dir "$RUNNER_TEMP/draft"
+          cmp Lyric.apk "$RUNNER_TEMP/draft/Lyric.apk"
+          gh release edit v1.2.5 --draft=false --latest
+          gh release download v1.2.5 --pattern 'Lyric.apk' --dir "$RUNNER_TEMP/published"
+          cmp Lyric.apk "$RUNNER_TEMP/published/Lyric.apk"
+          sha256sum "$RUNNER_TEMP/published/Lyric.apk"
