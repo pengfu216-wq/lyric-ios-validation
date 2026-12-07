@@ -15,6 +15,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CLANG_ENABLE_OBJC_ARC: YES
     dependencies:
+      - sdk: MediaPlayer.framework
       - sdk: AVFoundation.framework
       - sdk: CoreMedia.framework
       - sdk: CoreImage.framework

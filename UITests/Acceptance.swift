@@ -1,4 +1,5 @@
 import XCTest
+import CoreImage
 
 final class Acceptance: XCTestCase {
     private func search(_ query: String, in app: XCUIApplication) {
@@ -13,8 +14,10 @@ final class Acceptance: XCTestCase {
         let save = app.buttons["Save"].firstMatch
         XCTAssertTrue(save.waitForExistence(timeout: 100), app.debugDescription)
         save.tap()
+        let replace = app.buttons["Replace"].firstMatch
+        if replace.waitForExistence(timeout: 2) { replace.tap() }
         let gone = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: save)
-        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 20), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 40), .completed)
     }
 
     private func picture(_ name: String) throws {
@@ -28,11 +31,67 @@ final class Acceptance: XCTestCase {
         return minutes * 60 + seconds
     }
 
+    private func displayedKey() throws -> String {
+        let shot = XCUIScreen.main.screenshot().image
+        let input = CIImage(cgImage: try XCTUnwrap(shot.cgImage))
+        let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode, context: nil, options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
+        let feature = try XCTUnwrap(detector.features(in: input).first as? CIQRCodeFeature)
+        let url = try XCTUnwrap(URLComponents(string: try XCTUnwrap(feature.messageString)))
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "music.163.com")
+        XCTAssertEqual(url.path, "/login")
+        return try XCTUnwrap(url.queryItems?.first { $0.name == "codekey" }?.value)
+    }
+
+    private func checkKey(_ key: String, expected: Int) throws {
+        var url = URLComponents(string: "https://music.163.com/api/login/qrcode/client/login")!
+        url.queryItems = ["type":"3", "key":key,"timestamp":String(Date().timeIntervalSince1970)].map { URLQueryItem(name:$0.key,value:$0.value) }
+        let done = expectation(description: "QR status")
+        URLSession.shared.dataTask(with: try XCTUnwrap(url.url)) { data, _, _ in
+            let json = data.flatMap {try? JSONSerialization.jsonObject(with:$0) as? [String:Any]}
+            XCTAssertEqual(json?["code"] as? Int, expected)
+            done.fulfill()
+        }.resume()
+        wait(for: [done], timeout: 25)
+    }
+
+    private func testSystemControls(app: XCUIApplication) throws {
+        XCUIDevice.shared.press(.home)
+        let board = XCUIApplication(bundleIdentifier:"com.apple.springboard")
+        let start = board.coordinate(withNormalizedOffset: CGVector(dx:0.92,dy:0.004))
+        start.press(forDuration:0.12,thenDragTo:board.coordinate(withNormalizedOffset: CGVector(dx:0.90,dy:0.70)))
+        Thread.sleep(forTimeInterval:2)
+        let center = XCUIApplication(bundleIdentifier:"com.apple.ControlCenter")
+        let surface = center.state == .runningForeground ? center : board
+        func systemButton(_ verb: String) -> XCUIElement {
+            surface.buttons.matching(NSPredicate(format:"label ==[c] %@ OR identifier ==[c] %@",verb,verb)).firstMatch
+        }
+        print("Control center hierarchy: " + surface.debugDescription)
+        let pause = systemButton("Pause")
+        XCTAssertTrue(pause.waitForExistence(timeout: 8),surface.debugDescription)
+        XCTAssertTrue(surface.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS[c] %@", "Hello (BPM) 2024")).firstMatch.exists, surface.debugDescription)
+        try picture("ios-system")
+        pause.tap()
+        let play = systemButton("Play")
+        XCTAssertTrue(play.waitForExistence(timeout: 8), surface.debugDescription)
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        app.activate()
+    }
+
     func testLyricsAndLaunch() throws {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
         XCTAssertTrue(app.staticTexts["请使用网易云音乐 App 扫码"].waitForExistence(timeout: 35))
+        let firstKey = try displayedKey()
+        try checkKey(firstKey, expected: 801)
+        app.buttons["刷新二维码"].tap()
+        XCTAssertTrue(app.staticTexts["请使用网易云音乐 App 扫码"].waitForExistence(timeout:30))
+        let newKey = try displayedKey()
+        XCTAssertNotEqual(firstKey, newKey)
+        try checkKey(newKey, expected:801)
+        try checkKey("lyric-invalid-qr", expected:800)
         app.buttons["进入歌曲搜索"].tap()
         search("Hello", in: app)
         let song = app.cells.containing(.staticText, identifier: "Hello").firstMatch
@@ -84,6 +143,7 @@ final class Acceptance: XCTestCase {
         XCTAssertGreaterThanOrEqual(afterHome - atHome, 13)
         print("Background playback verified on iPhone: \(atHome)s to \(afterHome)s")
         try picture("ios-returned")
+        try testSystemControls(app:app)
         control.tap()
         let pausedAt = elapsed(clock)
         XCUIDevice.shared.press(.home)

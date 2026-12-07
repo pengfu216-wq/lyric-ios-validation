@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <MediaPlayer/MediaPlayer.h>
 #import <CoreImage/CoreImage.h>
 
 static NSString *const site = @"https://music.163.com";
@@ -56,11 +57,59 @@ static NSString *playClock(double seconds) {
 @property(nonatomic,copy) NSString *issue;
 @property(nonatomic) BOOL wantsPlay;
 @property(nonatomic) BOOL sessionActive;
+@property(nonatomic,strong) NSDictionary *song;
+@property(nonatomic,strong) MPMediaItemArtwork *artwork;
+@property(nonatomic,strong) id clockObserver;
+@property(nonatomic,strong) NSMutableArray *remoteTargets;
 @property(nonatomic) NSUInteger request;
 @property(nonatomic,copy) void (^changed)(void);
 @end
 @implementation Playback
-- (void)notify { if (self.changed) self.changed(); }
+- (void)publishNowPlaying {
+    if (!self.song || !self.player) return;
+    double duration = CMTimeGetSeconds(self.player.currentItem.duration);
+    double elapsed = CMTimeGetSeconds(self.player.currentTime);
+    NSMutableDictionary *info = [@{MPMediaItemPropertyTitle:self.song[@"name"] ?: @"",
+        MPMediaItemPropertyArtist:[[self.song[@"ar"] valueForKey:@"name"] componentsJoinedByString:@" / "] ?: @"",
+        MPMediaItemPropertyPlaybackDuration:@(isfinite(duration) && duration>0 ? duration : [self.song[@"dt"] doubleValue]/1000),
+        MPNowPlayingInfoPropertyElapsedPlaybackTime:@(isfinite(elapsed) ? elapsed : 0),
+        MPNowPlayingInfoPropertyPlaybackRate:@(self.wantsPlay ? self.player.rate : 0)} mutableCopy];
+    if (self.artwork) info[MPMediaItemPropertyArtwork] = self.artwork;
+    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = info;
+}
+- (void)notify { [self publishNowPlaying]; if (self.changed) self.changed(); }
+- (void)seekSeconds:(double)seconds {
+    if (!self.player || !isfinite(seconds)) return;
+    [self.player seekToTime:CMTimeMakeWithSeconds(MAX(0,seconds),600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL finished){
+        if (finished) dispatch_async(dispatch_get_main_queue(), ^{[self publishNowPlaying];});
+    }];
+}
+- (void)installRemoteCommands {
+    self.remoteTargets = [NSMutableArray array];
+    MPRemoteCommandCenter *center = MPRemoteCommandCenter.sharedCommandCenter;
+    __weak Playback *weak = self;
+    for (MPRemoteCommand *command in @[center.playCommand,center.pauseCommand,center.togglePlayPauseCommand,center.changePlaybackPositionCommand]) {
+        command.enabled = YES;
+        id target = [command addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *event){
+            Playback *owner = weak;
+            if (!owner || !owner.player) return MPRemoteCommandHandlerStatusNoSuchContent;
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if ([event isKindOfClass:MPChangePlaybackPositionCommandEvent.class]) {
+                    [owner seekSeconds:((MPChangePlaybackPositionCommandEvent *)event).positionTime];
+                } else {
+                    BOOL play = event.command == center.playCommand || (event.command == center.togglePlayPauseCommand && !owner.wantsPlay);
+                    if (play != owner.wantsPlay) [owner toggle:owner.song];
+                }
+            });
+            return MPRemoteCommandHandlerStatusSuccess;
+        }];
+        [self.remoteTargets addObject:@[command,target]];
+    }
+}
+- (void)dealloc {
+    for (NSArray *entry in _remoteTargets) [(MPRemoteCommand *)entry[0] removeTarget:entry[1]];
+    if (_clockObserver) [_player removeTimeObserver:_clockObserver];
+}
 - (void)deactivateAudio {
     if (self.sessionActive) {
         [[AVAudioSession sharedInstance] setActive:NO withOptions:AVAudioSessionSetActiveOptionNotifyOthersOnDeactivation error:nil];
@@ -78,11 +127,14 @@ static NSString *playClock(double seconds) {
     [self.player play];
 }
 - (void)halt {
-    self.request++; [self.player pause]; self.player = nil; [self deactivateAudio];
+    self.request++; [self.player pause];
+    if (self.clockObserver) { [self.player removeTimeObserver:self.clockObserver]; self.clockObserver = nil; }
+    self.player = nil; self.song = nil; self.artwork = nil; MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil; [self deactivateAudio];
     self.songID = nil; self.issue = nil; self.wantsPlay = NO; [self notify];
 }
 - (instancetype)init {
     if ((self = [super init])) {
+        [self installRemoteCommands];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
     }
@@ -102,10 +154,10 @@ static NSString *playClock(double seconds) {
     NSNumber *key = song[@"id"];
     if ([self.songID isEqual:key] && !self.issue && self.player.status != AVPlayerStatusFailed && self.player.currentItem.status != AVPlayerItemStatusFailed) {
         self.wantsPlay = !self.wantsPlay;
-        if (self.wantsPlay) [self play]; else { [self.player pause]; [self deactivateAudio]; }
+        if (self.wantsPlay) [self play]; else { [self.player pause]; }
         [self notify]; return;
     }
-    [self halt]; self.songID = key; self.wantsPlay = YES; NSUInteger token = self.request;
+    [self halt]; self.song = song; self.songID = key; self.wantsPlay = YES; NSUInteger token = self.request;
     [self notify];
     fetch(@"/api/song/enhance/player/url",@{@"ids":[NSString stringWithFormat:@"[%@]",key],@"br":@128000},^(NSDictionary *json,NSString *error){
         if (token != self.request) return;
@@ -115,6 +167,21 @@ static NSString *playClock(double seconds) {
         if (!url) { self.wantsPlay = NO; self.issue = error ?: @"当前帐号暂无这首歌的试听音源"; }
         else {
             self.player = [AVPlayer playerWithURL:url];
+            __weak Playback *weak = self;
+            self.clockObserver = [self.player addPeriodicTimeObserverForInterval:CMTimeMake(3,1) queue:dispatch_get_main_queue() usingBlock:^(CMTime time){[weak publishNowPlaying];}];
+            NSURLComponents *cover = [NSURLComponents componentsWithString:[mediaURL(song[@"al"][@"picUrl"]) absoluteString] ?: @""];
+            if (cover.host.length) {
+                cover.query = @"param=300y300";
+                [[NSURLSession.sharedSession dataTaskWithURL:cover.URL completionHandler:^(NSData *data, NSURLResponse *response, NSError *err){
+                    UIImage *img = data ? [UIImage imageWithData:data] : nil;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (img && token == self.request) {
+                            self.artwork = [[MPMediaItemArtwork alloc] initWithBoundsSize:img.size requestHandler:^UIImage *(CGSize size){return img;}];
+                            [self publishNowPlaying];
+                        }
+                    });
+                }] resume];
+            }
             if (self.wantsPlay) [self play];
         }
         [self notify];
@@ -183,7 +250,7 @@ static NSString *playClock(double seconds) {
     _clock.text = issue ?: [NSString stringWithFormat:@"%@ / %@",playClock(now),playClock(ready ? duration : [self.song[@"dt"] doubleValue]/1000)];
     [_control setTitle:same && self.playback.wantsPlay && !issue ? @"暂停" : @"开始播放" forState:UIControlStateNormal];
 }
-- (void)seek { if (_slider.enabled) [self.playback.player seekToTime:CMTimeMakeWithSeconds(_slider.value,600) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero]; }
+- (void)seek { if (_slider.enabled) [self.playback seekSeconds:_slider.value]; }
 - (void)toggle {[self.playback toggle:self.song]; [self update];}
 @end
 
@@ -458,7 +525,7 @@ static NSString *playClock(double seconds) {
     _qr.hidden = _refresh.hidden = loggedIn();
     if (_qr.hidden) {_status.text = @"已登录网易云音乐"; return;}
     _status.text = @"正在获取二维码…";
-    fetch(@"/api/login/qrcode/unikey", @{@"type":@1,@"timestamp":@((long long)(NSDate.date.timeIntervalSince1970*1000))}, ^(NSDictionary *j,NSString *error){
+    fetch(@"/api/login/qrcode/unikey", @{@"type":@3,@"timestamp":@((long long)(NSDate.date.timeIntervalSince1970*1000))}, ^(NSDictionary *j,NSString *error){
         if (token != self->_generation) return;
         NSString *key = j[@"unikey"];
         if (![key isKindOfClass:NSString.class] || !key.length) { self->_status.text = error ?: @"获取失败，请刷新二维码"; return; }
@@ -476,17 +543,21 @@ static NSString *playClock(double seconds) {
 - (void)poll:(NSString *)key token:(NSUInteger)token {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         if (token != self->_generation) return;
-        fetch(@"/api/login/qrcode/client/login", @{@"key":key,@"type":@1,@"timestamp":@((long long)(NSDate.date.timeIntervalSince1970*1000))}, ^(NSDictionary *j,NSString *err){
+        fetch(@"/api/login/qrcode/client/login", @{@"key":key,@"type":@3,@"timestamp":@((long long)(NSDate.date.timeIntervalSince1970*1000))}, ^(NSDictionary *j,NSString *err){
             if (token != self->_generation) return;
             switch ([j[@"code"] integerValue]) {
                 case 801: case 802:
-                    if ([j[@"code"] integerValue] == 802) self->_status.text = @"已扫码，请在网易云音乐中确认";
+                    self->_status.text = [j[@"code"] integerValue] == 802 ? @"已扫码，请在网易云音乐中确认" : @"请使用网易云音乐 App 扫码";
                     [self poll:key token:token]; break;
                 case 803:
                     self->_qr.image = nil;
                     self->_status.text = loggedIn() ? @"登录成功" : @"未获取到登录凭据，请刷新重试";
                     if (loggedIn()) [self search]; break;
-                default: self->_qr.image = nil; self->_status.text = err ?: @"二维码已失效，请刷新"; break;
+                case 800:
+                    self->_qr.image = nil; self->_status.text = @"二维码已过期，正在刷新…";
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC),dispatch_get_main_queue(), ^{if(token==self->_generation)[self refresh];}); break;
+                default:
+                    self->_status.text = @"正在重试扫码状态查询…"; [self poll:key token:token]; break;
             }
         });
     });
