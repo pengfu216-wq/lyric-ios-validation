@@ -66,6 +66,24 @@ final class Acceptance: XCTestCase {
         func systemButton(_ verb: String) -> XCUIElement {
             surface.buttons.matching(NSPredicate(format:"label ==[c] %@ OR identifier ==[c] %@",verb,verb)).firstMatch
         }
+        try picture("ios-system-initial")
+        let song = surface.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS[c] %@", "Hello (BPM) 2024")).firstMatch
+        if !song.exists && !systemButton("Pause").exists && surface.buttons["Add Controls"].exists {
+            surface.buttons["Add Controls"].tap()
+            let gallery = surface.descendants(matching:.any).matching(NSPredicate(format:"label ==[c] %@", "Add a Control")).firstMatch
+            if gallery.waitForExistence(timeout:4) {gallery.tap()}
+            Thread.sleep(forTimeInterval:2)
+            let search = surface.searchFields.firstMatch
+            if search.exists {search.tap();search.typeText("Now Playing")}
+            print("Control gallery: " + surface.debugDescription)
+            try picture("ios-gallery")
+            let media = surface.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS[c] %@", "Now Playing")).allElementsBoundByIndex
+            if let choice = media.first(where: {$0.isHittable && $0.elementType != .searchField}) {
+                choice.tap()
+                Thread.sleep(forTimeInterval:1)
+                surface.coordinate(withNormalizedOffset: CGVector(dx:0.5,dy:0.89)).tap()
+            }
+        }
         print("Control center hierarchy: " + surface.debugDescription)
         let pause = systemButton("Pause")
         XCTAssertTrue(pause.waitForExistence(timeout: 8),surface.debugDescription)
