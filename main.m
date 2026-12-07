@@ -59,23 +59,31 @@ static NSString *playClock(double seconds) {
 @property(nonatomic) BOOL sessionActive;
 @property(nonatomic,strong) NSDictionary *song;
 @property(nonatomic,strong) MPMediaItemArtwork *artwork;
+@property(nonatomic,strong) MPNowPlayingSession *mediaSession API_AVAILABLE(ios(16.0));
 @property(nonatomic,strong) id clockObserver;
 @property(nonatomic,strong) NSMutableArray *remoteTargets;
 @property(nonatomic) NSUInteger request;
 @property(nonatomic,copy) void (^changed)(void);
 @end
 @implementation Playback
+- (MPNowPlayingInfoCenter *)infoCenter {
+    if (@available(iOS 16.0, *)) {
+        if (self.mediaSession) return self.mediaSession.nowPlayingInfoCenter;
+    }
+    return MPNowPlayingInfoCenter.defaultCenter;
+}
 - (void)publishNowPlaying {
     if (!self.song || !self.player) return;
     double duration = CMTimeGetSeconds(self.player.currentItem.duration);
     double elapsed = CMTimeGetSeconds(self.player.currentTime);
     NSMutableDictionary *info = [@{MPMediaItemPropertyTitle:self.song[@"name"] ?: @"",
+        MPNowPlayingInfoPropertyMediaType:@(MPNowPlayingInfoMediaTypeAudio),
         MPMediaItemPropertyArtist:[[self.song[@"ar"] valueForKey:@"name"] componentsJoinedByString:@" / "] ?: @"",
         MPMediaItemPropertyPlaybackDuration:@(isfinite(duration) && duration>0 ? duration : [self.song[@"dt"] doubleValue]/1000),
         MPNowPlayingInfoPropertyElapsedPlaybackTime:@(isfinite(elapsed) ? elapsed : 0),
         MPNowPlayingInfoPropertyPlaybackRate:@(self.wantsPlay ? self.player.rate : 0)} mutableCopy];
     if (self.artwork) info[MPMediaItemPropertyArtwork] = self.artwork;
-    MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = info;
+    self.infoCenter.nowPlayingInfo = info;
 }
 - (void)notify { [self publishNowPlaying]; if (self.changed) self.changed(); }
 - (void)seekSeconds:(double)seconds {
@@ -84,9 +92,8 @@ static NSString *playClock(double seconds) {
         if (finished) dispatch_async(dispatch_get_main_queue(), ^{[self publishNowPlaying];});
     }];
 }
-- (void)installRemoteCommands {
+- (void)installRemoteCommands:(MPRemoteCommandCenter *)center {
     self.remoteTargets = [NSMutableArray array];
-    MPRemoteCommandCenter *center = MPRemoteCommandCenter.sharedCommandCenter;
     __weak Playback *weak = self;
     for (MPRemoteCommand *command in @[center.playCommand,center.pauseCommand,center.togglePlayPauseCommand,center.changePlaybackPositionCommand]) {
         command.enabled = YES;
@@ -125,16 +132,22 @@ static NSString *playClock(double seconds) {
     }
     self.sessionActive = YES;
     [self.player play];
+    if (@available(iOS 16.0, *)) {
+        [self.mediaSession becomeActiveIfPossibleWithCompletion:nil];
+    }
 }
 - (void)halt {
     self.request++; [self.player pause];
     if (self.clockObserver) { [self.player removeTimeObserver:self.clockObserver]; self.clockObserver = nil; }
-    self.player = nil; self.song = nil; self.artwork = nil; MPNowPlayingInfoCenter.defaultCenter.nowPlayingInfo = nil; [self deactivateAudio];
+    self.infoCenter.nowPlayingInfo = nil;
+    for (NSArray *entry in self.remoteTargets) [(MPRemoteCommand *)entry[0] removeTarget:entry[1]];
+    self.remoteTargets = nil;
+    if (@available(iOS 16.0, *)) self.mediaSession = nil;
+    self.player = nil; self.song = nil; self.artwork = nil; [self deactivateAudio];
     self.songID = nil; self.issue = nil; self.wantsPlay = NO; [self notify];
 }
 - (instancetype)init {
     if ((self = [super init])) {
-        [self installRemoteCommands];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(ended:) name:AVPlayerItemDidPlayToEndTimeNotification object:nil];
         [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(interrupted:) name:AVAudioSessionInterruptionNotification object:nil];
     }
@@ -167,6 +180,13 @@ static NSString *playClock(double seconds) {
         if (!url) { self.wantsPlay = NO; self.issue = error ?: @"当前帐号暂无这首歌的试听音源"; }
         else {
             self.player = [AVPlayer playerWithURL:url];
+            if (@available(iOS 16.0, *)) {
+                self.mediaSession = [[MPNowPlayingSession alloc] initWithPlayers:@[self.player]];
+                self.mediaSession.automaticallyPublishesNowPlayingInfo = NO;
+                [self installRemoteCommands:self.mediaSession.remoteCommandCenter];
+            } else {
+                [self installRemoteCommands:MPRemoteCommandCenter.sharedCommandCenter];
+            }
             __weak Playback *weak = self;
             self.clockObserver = [self.player addPeriodicTimeObserverForInterval:CMTimeMake(3,1) queue:dispatch_get_main_queue() usingBlock:^(CMTime time){[weak publishNowPlaying];}];
             NSURLComponents *cover = [NSURLComponents componentsWithString:[mediaURL(song[@"al"][@"picUrl"]) absoluteString] ?: @""];

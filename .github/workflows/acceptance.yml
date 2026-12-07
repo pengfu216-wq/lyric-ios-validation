@@ -33,12 +33,13 @@ jobs:
             find "$runtime/System/Library/ControlCenter" -name "*.bundle" -maxdepth 3 | head -80
           fi
       - name: Open app and export from search results
+        id: ui
         run: xcodebuild test -project Lyric.xcodeproj -scheme Lyric -destination "id=$DEVICE" -parallel-testing-enabled NO -testLanguage en -testRegion US -resultBundlePath Acceptance.xcresult
       - name: Collect system UI diagnostics
         if: failure()
         run: |
           mkdir -p diagnostics
-          for name in ios-system-initial ios-gallery ios-returned ios-notification-center; do
+          for name in ios-system-initial ios-music-page ios-gallery ios-returned ios-notification-center; do
             file=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers" -type f -name "$name.png" -print -quit)
             if [[ -n "$file" ]]; then cp "$file" "diagnostics/$name.png"; fi
           done
@@ -48,6 +49,7 @@ jobs:
           name: control-diagnostics
           path: diagnostics
       - name: Verify exported LRC and decode the saved MP3
+        if: ${{ !cancelled() && steps.ui.outcome != 'skipped' }}
         run: |
           app_data=$(xcrun simctl get_app_container "$DEVICE" app.lyricdesk.mobile data)
           python3 - "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers" "$app_data" <<'PY'

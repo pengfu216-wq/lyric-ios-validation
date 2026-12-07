@@ -68,6 +68,18 @@ final class Acceptance: XCTestCase {
         }
         try picture("ios-system-initial")
         let song = surface.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS[c] %@", "Hello (BPM) 2024")).firstMatch
+        // iOS 18 puts the full-size Now Playing control on the second page.
+        if #available(iOS 18.0, *), !song.exists && !systemButton("Pause").exists {
+            let lower = surface.coordinate(withNormalizedOffset: CGVector(dx:0.49,dy:0.77))
+            let upper = surface.coordinate(withNormalizedOffset: CGVector(dx:0.49,dy:0.24))
+            lower.press(forDuration:0.1, thenDragTo:upper)
+            Thread.sleep(forTimeInterval:1)
+            try picture("ios-music-page")
+            print("System media page: " + surface.debugDescription)
+            if !song.exists && !systemButton("Pause").exists {
+                upper.press(forDuration:0.1, thenDragTo:lower)
+            }
+        }
         if !song.exists && !systemButton("Pause").exists && surface.buttons["Add Controls"].exists {
             surface.buttons["Add Controls"].tap()
             let gallery = surface.descendants(matching:.any).matching(NSPredicate(format:"label ==[c] %@", "Add a Control")).firstMatch
