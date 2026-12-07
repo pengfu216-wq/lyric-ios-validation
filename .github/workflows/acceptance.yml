@@ -19,7 +19,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure simulator
         run: |
-          xcodebuild -downloadPlatform iOS -buildVersion 17.5
+          df -h /
+          xcrun simctl list runtimes
+          xcodebuild -runFirstLaunch
+          for i in 1 2; do
+            xcodebuild -downloadPlatform iOS -buildVersion 17.5 && break
+            sleep 5
+          done
+          xcrun simctl list runtimes
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
           device=$(xcrun simctl create ControlCenterTest com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro com.apple.CoreSimulator.SimRuntime.iOS-17-5)
