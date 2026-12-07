@@ -1,4 +1,10 @@
 """Drive the installed release APK through the Android UI and read back both downloads."""
+import io
+import json
+import urllib.parse
+import urllib.request
+from PIL import Image
+import zxingcpp
 import re
 import shlex
 import subprocess
@@ -24,6 +30,11 @@ def wait_node(attr, value, timeout=65):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         root = snapshot()
+        labels = {n.get("text"): n for n in root.iter("node")}
+        if "Pixel Launcher isn't responding" in labels and "Close app" in labels:
+            tap(labels["Close app"])
+            adb("shell","am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
+            continue
         for node in root.iter("node"):
             if node.get(attr) == value:
                 return node
@@ -38,7 +49,7 @@ def tap(node):
 
 def view(query):
     adb("shell", "am force-stop app.lyricdesk.mobile")
-    adb("shell", "am start -W -n app.lyricdesk.mobile/.MainActivity")
+    adb("shell", "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
     for attempt in range(3):
         try:
             wait_node("content-desc", "网易云登录二维码", 30)
@@ -47,6 +58,25 @@ def view(query):
             if attempt == 2:
                 raise
             tap(wait_node("text", "刷新二维码"))
+    if query == "Hello":
+        def displayed_key():
+            png = subprocess.check_output(["adb","exec-out","screencap","-p"])
+            decoded = zxingcpp.read_barcode(Image.open(io.BytesIO(png)))
+            assert decoded, "displayed QR unreadable"
+            link = urllib.parse.urlparse(decoded.text)
+            assert (link.scheme,link.netloc,link.path) == ("https","music.163.com","/login")
+            return urllib.parse.parse_qs(link.query)["codekey"][0]
+        def status(key):
+            params = urllib.parse.urlencode(dict(type=3,key=key,timestamp=int(time.time()*1000)))
+            with urllib.request.urlopen("https://music.163.com/api/login/qrcode/client/login?"+params,timeout=20) as response:
+                return json.load(response)["code"]
+        first = displayed_key()
+        assert status(first) == 801
+        tap(wait_node("text","刷新二维码"))
+        wait_node("content-desc","网易云登录二维码")
+        second = displayed_key()
+        assert first != second and status(second) == 801 and status("invalid-lyric-qr") == 800
+        print("Displayed QR decoded; original and refreshed codes waiting, invalid code expired.",flush=True)
     tap(wait_node("text", "进入歌曲搜索"))
     tap(wait_node("class", "android.widget.EditText"))
     adb("shell", "input text " + shlex.quote(query.replace(" ", "%s")))
@@ -130,6 +160,45 @@ before = position()
 tap(wait_node("text", "开始播放"))
 wait_position(before + 2)
 picture("android-playing")
+at_home = position()
+adb("shell", "input keyevent KEYCODE_HOME")
+time.sleep(2)
+assert device.app_current()["package"] != "app.lyricdesk.mobile"
+services = adb("shell","dumpsys","activity","services","app.lyricdesk.mobile")
+assert "PlaybackService" in services and "isForeground=true" in services, services
+time.sleep(13)
+adb("shell", "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
+wait_node("text", "暂停")
+after_home = position()
+assert after_home - at_home >= 13, (at_home,after_home)
+print(f"Android background playback verified: {at_home}s to {after_home}s", flush=True)
+picture("android-returned")
+adb("shell","input keyevent KEYCODE_HOME")
+adb("shell","cmd statusbar expand-settings")
+def media_action(verb):
+    for _ in range(12):
+        root=snapshot()
+        for n in root.iter("node"):
+            if n.get("content-desc","").lower() == verb:
+                return n
+        time.sleep(0.5)
+    raise AssertionError([(n.get("text"),n.get("content-desc"),n.get("resource-id")) for n in root.iter("node")])
+pause_control=media_action("pause")
+assert title in ET.tostring(snapshot(), encoding="unicode")
+picture("android-system")
+tap(pause_control)
+tap(media_action("play"))
+media_action("pause")
+adb("shell","cmd statusbar collapse")
+adb("shell", "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
+wait_node("text","暂停")
+tap(wait_node("text","暂停"))
+paused_at = position()
+adb("shell","input keyevent KEYCODE_HOME")
+time.sleep(5)
+adb("shell", "am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
+wait_node("text","开始播放")
+assert abs(position()-paused_at) <= 1
 view("Hello")
 wait_node("content-desc", "Hello，专辑封面")
 picture("android-search")

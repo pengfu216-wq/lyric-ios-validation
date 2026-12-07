@@ -1,7 +1,7 @@
 name: Android release acceptance
 on:
   push:
-    branches: [playback-1.2]
+    branches: [background-1.2.5]
     paths: ['android/**', 'Lyric.apk', '.github/workflows/android.yml']
 permissions:
   contents: read
@@ -52,7 +52,7 @@ jobs:
       - name: Install signed APK and test on Android 15
         run: |
           adb install Lyric.apk
-          python -m pip install uiautomator2==3.4.1
+          python -m pip install uiautomator2==3.4.1 Pillow zxing-cpp
           python android/acceptance.py
           sha256sum Lyric.apk Lyric.ipa
       - uses: actions/upload-artifact@v4
