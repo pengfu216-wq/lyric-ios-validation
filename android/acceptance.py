@@ -30,6 +30,11 @@ def wait_node(attr, value, timeout=65):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         root = snapshot()
+        labels = {n.get("text"): n for n in root.iter("node")}
+        if "Pixel Launcher isn't responding" in labels and "Close app" in labels:
+            tap(labels["Close app"])
+            adb("shell","am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n app.lyricdesk.mobile/.MainActivity")
+            continue
         for node in root.iter("node"):
             if node.get(attr) == value:
                 return node
