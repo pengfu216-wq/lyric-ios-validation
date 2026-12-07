@@ -21,8 +21,25 @@ jobs:
         run: |
           brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
           xcodegen generate
-          device=$(xcrun simctl list devices available --json | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; print(next(v["udid"] for k in reversed(sorted(d)) if ".iOS-" in k for v in d[k] if v["name"].startswith("iPhone")))')
+          device=$(xcrun simctl create MediaPage com.apple.CoreSimulator.SimDeviceType.iPhone-16-Pro com.apple.CoreSimulator.SimRuntime.iOS-18-5)
           echo "DEVICE=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl shutdown "$device"
+          python3 - "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/ControlCenter/ControlsIconState.plist" <<'PYTHON'
+          import pathlib, plistlib, sys
+          path = pathlib.Path(sys.argv[1])
+          state = plistlib.loads(path.read_bytes())
+          pages = state["iconLists"]
+          def contains_music(page):
+              return any(element.get("moduleIdentifier") == "com.apple.mediaremote.controlcenter.nowplaying"
+                         for icon in page for element in icon.get("elements", []))
+          music = next(i for i, page in enumerate(pages) if contains_music(page))
+          for key in ("iconLists", "listUniqueIdentifiers"):
+              state[key].insert(0, state[key].pop(music))
+          path.write_bytes(plistlib.dumps(state, fmt=plistlib.FMT_BINARY))
+          print("Moved the existing system media page to the first position")
+          PYTHON
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
       - name: Record simulator media control availability
