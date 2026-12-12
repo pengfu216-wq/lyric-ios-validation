@@ -22,7 +22,12 @@ final class Acceptance: XCTestCase {
 
     private func picture(_ name: String) throws {
         let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        try XCUIScreen.main.screenshot().pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+        let screenshot = XCUIScreen.main.screenshot()
+        try screenshot.pngRepresentation.write(to: folder.appendingPathComponent(name + ".png"))
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     private func elapsed(_ label: XCUIElement) -> Int {
@@ -56,11 +61,15 @@ final class Acceptance: XCTestCase {
     }
 
     private func testSystemControls(app: XCUIApplication) throws {
-        XCUIDevice.shared.press(.home)
+        func openControlCenter() {
+            XCUIDevice.shared.press(.home)
+            let board = XCUIApplication(bundleIdentifier:"com.apple.springboard")
+            let start = board.coordinate(withNormalizedOffset: CGVector(dx:0.92,dy:0.004))
+            start.press(forDuration:0.12,thenDragTo:board.coordinate(withNormalizedOffset: CGVector(dx:0.90,dy:0.70)))
+            Thread.sleep(forTimeInterval:2)
+        }
+        openControlCenter()
         let board = XCUIApplication(bundleIdentifier:"com.apple.springboard")
-        let start = board.coordinate(withNormalizedOffset: CGVector(dx:0.92,dy:0.004))
-        start.press(forDuration:0.12,thenDragTo:board.coordinate(withNormalizedOffset: CGVector(dx:0.90,dy:0.70)))
-        Thread.sleep(forTimeInterval:2)
         let center = XCUIApplication(bundleIdentifier:"com.apple.ControlCenter")
         let surface = center.state == .runningForeground ? center : board
         func systemButton(_ verb: String) -> XCUIElement {
@@ -127,9 +136,28 @@ final class Acceptance: XCTestCase {
         pause.tap()
         let play = systemButton("Play")
         XCTAssertTrue(play.waitForExistence(timeout: 8), surface.debugDescription)
-        play.tap()
-        XCTAssertTrue(pause.waitForExistence(timeout: 8))
+        try picture("ios-system-paused")
         app.activate()
+        let clock = app.staticTexts["elapsed"]
+        let transport = app.buttons["transport"]
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "开始播放"), object: transport)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 8), .completed)
+        let pausedAt = elapsed(clock)
+        XCTAssertGreaterThanOrEqual(pausedAt, 0)
+        Thread.sleep(forTimeInterval: 3)
+        XCTAssertEqual(elapsed(clock), pausedAt)
+
+        openControlCenter()
+        XCTAssertTrue(play.waitForExistence(timeout: 8), surface.debugDescription)
+        play.tap()
+        XCTAssertTrue(pause.waitForExistence(timeout: 8), surface.debugDescription)
+        try picture("ios-system-resumed")
+        app.activate()
+        let resumed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            transport.label == "暂停" && self.elapsed(clock) > pausedAt
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resumed], timeout: 10), .completed)
+        print("Control Center pause and resume verified against the app playback clock")
     }
 
     func testControlCenterTransport() throws {

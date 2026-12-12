@@ -54,7 +54,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p diagnostics
-          for name in ios-system-initial ios-music-page ios-gallery ios-returned ios-notification-center; do
+          for name in ios-system-initial ios-system-paused ios-system-resumed ios-music-page ios-gallery ios-returned ios-notification-center; do
             file=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers" -type f -name "$name.png" -print -quit)
             if [[ -n "$file" ]]; then cp "$file" "diagnostics/$name.png"; fi
           done
@@ -104,7 +104,7 @@ jobs:
       - name: Collect iPhone screenshots
         run: |
           mkdir -p screenshots
-          for name in ios-search ios-detail ios-playing ios-returned ios-system; do
+          for name in ios-search ios-detail ios-playing ios-returned ios-system ios-system-paused ios-system-resumed; do
             file=$(find "$HOME/Library/Developer/CoreSimulator/Devices/$DEVICE/data/Containers" -type f -name "$name.png" -print -quit)
             cp "$file" "screenshots/$name.png"
           done
