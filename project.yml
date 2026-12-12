@@ -6,7 +6,7 @@ targets:
   Lyric:
     type: application
     platform: iOS
-    sources: [main.m, Assets.xcassets]
+    sources: [QA/LocalAudioProbe.m, QA/probe.wav, Assets.xcassets]
     settings:
       base:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
